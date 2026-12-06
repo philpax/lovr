@@ -1236,7 +1236,7 @@ static bool inputWithoutHeadsetTiming(void) {
   vrState.runtime.overlay = &runtimeAPI;
   lovrOpenVRFrameInit(&vrState.frame, &runtimeSystem, &runtimeAPI);
   frameNow = 1.;
-  invalidTiming = inputActive = inputDown = inputChanged = true;
+  activeInputPose = invalidTiming = inputActive = inputDown = inputChanged = true;
   unsigned before = actionUpdates;
   CHECK(update() && actionUpdates == before + 1);
   CHECK(vrState.inputSerial && vrState.inputSerial == vrState.frame.snapshot.serial);
@@ -1246,7 +1246,7 @@ static bool inputWithoutHeadsetTiming(void) {
   float stick[2];
   CHECK(down(DEVICE_HAND_LEFT, BUTTON_TRIGGER, &value, &changed) && value && changed);
   CHECK(axis(DEVICE_HAND_RIGHT, AXIS_THUMBSTICK, stick) && stick[0] == .25f && stick[1] == -.75f);
-  invalidTiming = inputActive = inputDown = inputChanged = false;
+  activeInputPose = invalidTiming = inputActive = inputDown = inputChanged = false;
   CHECK(disconnect());
   return true;
 }
