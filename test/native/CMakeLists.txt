@@ -82,7 +82,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(monado_recenter_tests PRIVATE ${CMAKE_DL_LIBS} m)
   configure_native_test(monado_recenter_tests)
   foreach(case IN ITEMS lazy-lifecycle unsupported failures invalid-poses composition local-floor-rejection offset-snapshot
-      connection-loss large-finite-composition)
+      connection-loss large-finite-composition battery)
     add_test(NAME headset.monado.recenter.${case} COMMAND monado_recenter_tests --case monado.recenter.${case})
     set_tests_properties(headset.monado.recenter.${case} PROPERTIES LABELS headset)
   endforeach()

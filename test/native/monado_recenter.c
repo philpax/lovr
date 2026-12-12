@@ -14,6 +14,10 @@ static struct {
   mnd_result_t createResult, getResult, setResult;
   mnd_pose_t offset, written;
   mnd_reference_space_type_t queried, selected;
+  mnd_result_t batteryResult;
+  int32_t batteryDevice;
+  bool batteryPresent, batteryCharging;
+  float charge;
 } fake;
 static float position[3], orientation[4];
 static char rootToken, libraryToken;
@@ -45,6 +49,16 @@ static mnd_result_t set(mnd_root_t* root, mnd_reference_space_type_t space, cons
   if (fake.setResult >= 0 || fake.mutateBeforeError) fake.offset = *offset;
   return fake.setResult;
 }
+static mnd_result_t deviceFromRole(mnd_root_t* root, const char* role, int32_t* index) {
+  if (root != (mnd_root_t*) &rootToken) abort();
+  *index = strcmp(role, "left") == 0 ? fake.batteryDevice : -1;
+  return MND_SUCCESS;
+}
+static mnd_result_t batteryStatus(mnd_root_t* root, uint32_t device, bool* present, bool* charging, float* charge) {
+  if (root != (mnd_root_t*) &rootToken || device != (uint32_t) fake.batteryDevice) abort();
+  *present = fake.batteryPresent; *charging = fake.batteryCharging; *charge = fake.charge;
+  return fake.batteryResult;
+}
 static void* openLibrary(void* context, const char* path) {
   if (context != &fake || strcmp(path, "/application/runtime/libmonado.so") != 0) abort();
   fake.opens++;
@@ -59,6 +73,8 @@ static void* symbol(void* context, void* library, const char* name) {
   if (!strcmp(name, "mnd_root_destroy")) return (void*) destroy;
   if (!strcmp(name, "mnd_root_get_reference_space_offset")) return (void*) get;
   if (!strcmp(name, "mnd_root_set_reference_space_offset")) return (void*) set;
+  if (!strcmp(name, "mnd_root_get_device_from_role")) return (void*) deviceFromRole;
+  if (!strcmp(name, "mnd_root_get_device_battery_status")) return (void*) batteryStatus;
   abort();
 }
 static void closeLibrary(void* context, void* library) {
@@ -329,6 +345,34 @@ static bool composition(void) {
   return true;
 }
 
+static bool battery(void) {
+  float level = -1.f;
+  bool charging = false;
+  fixture(); MonadoRecenter adapter; CHECK(init(&adapter));
+  fake.batteryDevice = 1; fake.batteryPresent = fake.batteryCharging = true; fake.charge = .9f;
+  CHECK(lovrMonadoGetBattery(&adapter, "left", &level, &charging));
+  CHECK(level == .9f && charging);
+  level = -1.f;
+  CHECK(!lovrMonadoGetBattery(&adapter, "right", &level, &charging));
+  fake.batteryPresent = false;
+  CHECK(!lovrMonadoGetBattery(&adapter, "left", &level, &charging));
+  fake.batteryPresent = true; fake.charge = NAN;
+  CHECK(!lovrMonadoGetBattery(&adapter, "left", &level, &charging));
+  CHECK(level == -1.f && fake.destroys == 0);
+  fake.charge = 1.f; fake.batteryResult = MND_ERROR_OPERATION_FAILED;
+  CHECK(!lovrMonadoGetBattery(&adapter, "left", &level, &charging));
+  CHECK(fake.destroys == 1 && fake.liveRoots == 0);
+  fake.batteryResult = MND_SUCCESS;
+  CHECK(lovrMonadoGetBattery(&adapter, "left", &level, &charging) && level == 1.f);
+  lovrMonadoRecenterDestroy(&adapter);
+  // A library without battery symbols still recenters.
+  fixture(); fake.missing = "mnd_root_get_device_battery_status"; CHECK(init(&adapter));
+  CHECK(!lovrMonadoGetBattery(&adapter, "left", &level, &charging));
+  CHECK(status(&adapter) == HEADSET_RECENTER_AVAILABLE);
+  lovrMonadoRecenterDestroy(&adapter);
+  return true;
+}
+
 int main(int argc, char** argv) {
   NativeTest tests[] = {
     { "monado.recenter.lazy-lifecycle", lazyLifecycle },
@@ -339,7 +383,8 @@ int main(int argc, char** argv) {
     { "monado.recenter.local-floor-rejection", localFloorRejection },
     { "monado.recenter.offset-snapshot", offsetSnapshot },
     { "monado.recenter.connection-loss", connectionLoss },
-    { "monado.recenter.large-finite-composition", largeFiniteComposition }
+    { "monado.recenter.large-finite-composition", largeFiniteComposition },
+    { "monado.recenter.battery", battery }
   };
   return nativeRunTests(argc, argv, tests, sizeof(tests) / sizeof(tests[0]));
 }

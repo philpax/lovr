@@ -151,6 +151,9 @@ static void* mockMonadoSymbol(void* context, void* library, const char* name) {
   if (!strcmp(name, "mnd_root_destroy")) return (void*) mockMonadoDestroy;
   if (!strcmp(name, "mnd_root_get_reference_space_offset")) return (void*) mockMonadoGet;
   if (!strcmp(name, "mnd_root_set_reference_space_offset")) return (void*) mockMonadoSet;
+  // Device battery symbols are optional, and these cases exercise a library without them.
+  if (!strcmp(name, "mnd_root_get_device_from_role")) return NULL;
+  if (!strcmp(name, "mnd_root_get_device_battery_status")) return NULL;
   abort();
 }
 static void mockMonadoClose(void* context, void* library) {

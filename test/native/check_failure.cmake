@@ -19,7 +19,7 @@ endforeach()
 if(GPU_TESTS_ENABLED)
   list(APPEND expected_names headset.config)
   foreach(case IN ITEMS lazy-lifecycle unsupported failures invalid-poses composition local-floor-rejection offset-snapshot
-      connection-loss large-finite-composition discovery)
+      connection-loss large-finite-composition battery discovery)
     list(APPEND expected_names headset.monado.recenter.${case})
   endforeach()
   foreach(mode IN ITEMS enabled disabled)

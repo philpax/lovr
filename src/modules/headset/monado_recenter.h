@@ -27,6 +27,9 @@ typedef struct MonadoRecenter {
   void (*destroy)(mnd_root_t**);
   mnd_result_t (*getOffset)(mnd_root_t*, mnd_reference_space_type_t, mnd_pose_t*);
   mnd_result_t (*setOffset)(mnd_root_t*, mnd_reference_space_type_t, const mnd_pose_t*);
+  // Optional: a library without both device symbols reports no batteries and still recenters.
+  mnd_result_t (*getDeviceFromRole)(mnd_root_t*, const char*, int32_t*);
+  mnd_result_t (*getBatteryStatus)(mnd_root_t*, uint32_t, bool*, bool*, float*);
 } MonadoRecenter;
 
 // Init requires a fresh or destroyed adapter, copies the path, and defers loading and connection.
@@ -52,5 +55,9 @@ bool lovrMonadoRecenter(MonadoRecenter* adapter, mnd_reference_space_type_t spac
 bool lovrMonadoReadRecenterOffset(MonadoRecenter* adapter, mnd_reference_space_type_t space, mnd_pose_t* offset);
 bool lovrMonadoRecenterFromOffset(MonadoRecenter* adapter, mnd_reference_space_type_t space,
   const mnd_pose_t* expected, const float headPosition[3], const float headOrientation[4], bool tracked);
+
+// Reads the battery of the device in a libmonado role, such as "left", over the recentering connection.
+// A device without a battery, or a role without a device, returns false and leaves the outputs unchanged.
+bool lovrMonadoGetBattery(MonadoRecenter* adapter, const char* role, float* level, bool* charging);
 
 #endif

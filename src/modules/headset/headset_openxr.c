@@ -1140,6 +1140,11 @@ static bool openxrHeadsetRecenter(void) {
   lovrEventPush((Event) { .type = EVENT_RECENTER });
   return true;
 }
+
+// Monado has no battery extension, but the libmonado that recenters also reports device batteries.
+static bool hasMonadoBattery(void) {
+  return state.runtimeManifestSelected && state.recenter.path;
+}
 #endif
 
 static bool openxrHeadsetIsConnected(void) {
@@ -1157,6 +1162,9 @@ static const char* openxrHeadsetGetDriver(void) {
 static void openxrHeadsetGetFeatures(HeadsetFeatures* features) {
   features->overlay = state.extensions.overlay;
   features->battery = state.extensions.battery;
+#if defined(__linux__) && !defined(__ANDROID__)
+  features->battery |= hasMonadoBattery();
+#endif
   features->proximity = state.extensions.presence;
   features->passthrough = openxrHeadsetIsPassthroughSupported(PASSTHROUGH_BLEND) || openxrHeadsetIsPassthroughSupported(PASSTHROUGH_ADD);
   features->refreshRate = state.extensions.refreshRate;
@@ -2521,7 +2529,7 @@ static bool openxrHeadsetGetSkeleton(Device device, float* poses, SkeletonSource
   return true;
 }
 
-static bool openxrHeadsetGetBattery(Device device, float* level, bool* charging) {
+static bool getInteractionProfileBattery(Device device, float* level, bool* charging) {
   if (!state.extensions.battery) {
     return false;
   }
@@ -2549,6 +2557,25 @@ static bool openxrHeadsetGetBattery(Device device, float* level, bool* charging)
   *level = battery.batteryLevel;
   *charging = !!(battery.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_CHARGING_BIT_EXT);
   return true;
+}
+
+static bool openxrHeadsetGetBattery(Device device, float* level, bool* charging) {
+  if (getInteractionProfileBattery(device, level, charging)) {
+    return true;
+  }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (hasMonadoBattery()) {
+    switch (device) {
+      case DEVICE_HEAD: return lovrMonadoGetBattery(&state.recenter, "head", level, charging);
+      case DEVICE_HAND_LEFT: return lovrMonadoGetBattery(&state.recenter, "left", level, charging);
+      case DEVICE_HAND_RIGHT: return lovrMonadoGetBattery(&state.recenter, "right", level, charging);
+      default: return false;
+    }
+  }
+#endif
+
+  return false;
 }
 
 static bool openxrHeadsetVibrate(Device device, float power, float duration, float frequency) {

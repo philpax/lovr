@@ -1,4 +1,4 @@
-// Linux-only: optional libmonado recentering through an explicit application-provided library.
+// Linux-only: optional libmonado recentering and battery status through an explicit application-provided library.
 #include "headset/monado_recenter.h"
 #include "util.h"
 #include <dlfcn.h>
@@ -95,6 +95,29 @@ bool lovrMonadoRecenterFromOffset(MonadoRecenter* adapter, mnd_reference_space_t
   return applyOffset(adapter, space, &offset, position, yaw);
 }
 
+bool lovrMonadoGetBattery(MonadoRecenter* adapter, const char* role, float* level, bool* charging) {
+  if (!role || !level || !charging) return lovrSetError("monado: battery: missing role or output");
+  if (connect(adapter) != HEADSET_RECENTER_AVAILABLE) return false;
+  if (!adapter->getDeviceFromRole || !adapter->getBatteryStatus) {
+    return lovrSetError("monado: battery: library at %s does not report batteries", adapter->path);
+  }
+  int32_t index = -1;
+  bool present = false, isCharging = false;
+  float charge = 0.f;
+  mnd_result_t result = adapter->getDeviceFromRole(adapter->root, role, &index);
+  if (result >= 0 && index < 0) return lovrSetError("monado: battery: no device has role %s", role);
+  if (result >= 0) result = adapter->getBatteryStatus(adapter->root, (uint32_t) index, &present, &isCharging, &charge);
+  if (result < 0) {
+    if (result == MND_ERROR_OPERATION_FAILED || result == MND_ERROR_CONNECTING_FAILED) adapter->destroy(&adapter->root);
+    return lovrSetError("monado: battery: status for role %s returned %d", role, result);
+  }
+  if (!present) return lovrSetError("monado: battery: device with role %s has no battery", role);
+  if (!(charge >= 0.f && charge <= 1.f)) return lovrSetError("monado: battery: charge for role %s is out of range", role);
+  *level = charge;
+  *charging = isCharging;
+  return true;
+}
+
 static bool applyOffset(MonadoRecenter* adapter, mnd_reference_space_type_t space,
   const mnd_pose_t* previous, const float position[3], float yaw) {
   mnd_pose_t offset = *previous;
@@ -168,6 +191,10 @@ static HeadsetRecenterStatus connect(MonadoRecenter* adapter) {
     adapter->destroy = (void (*)(mnd_root_t**)) symbols[2];
     adapter->getOffset = (mnd_result_t (*)(mnd_root_t*, mnd_reference_space_type_t, mnd_pose_t*)) symbols[3];
     adapter->setOffset = (mnd_result_t (*)(mnd_root_t*, mnd_reference_space_type_t, const mnd_pose_t*)) symbols[4];
+    adapter->getDeviceFromRole = (mnd_result_t (*)(mnd_root_t*, const char*, int32_t*))
+      adapter->loader.symbol(adapter->loader.context, adapter->library, "mnd_root_get_device_from_role");
+    adapter->getBatteryStatus = (mnd_result_t (*)(mnd_root_t*, uint32_t, bool*, bool*, float*))
+      adapter->loader.symbol(adapter->loader.context, adapter->library, "mnd_root_get_device_battery_status");
     uint32_t major, minor, patch;
     adapter->getVersion(&major, &minor, &patch);
     if (major != MND_API_VERSION_MAJOR || minor < 3) {
