@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <lua.h>
@@ -119,7 +120,8 @@ typedef struct {
 #define luax_optfloat(L, i, x) (float) luaL_optnumber(L, i, x)
 #define luax_tofloat(L, i) (float) lua_tonumber(L, i)
 #define luax_throw(L) lua_pushstring(L, lovrGetError()), lua_error(L)
-#define luax_assert(L, c) if (!(c)) { luax_throw(L); }
+// lua_error never returns, but only Luau's headers say so.
+#define luax_assert(L, c) if (!(c)) { luax_throw(L); lovrUnreachable(); }
 #define luax_pushnilerror(L) lua_pushnil(L), lua_pushstring(L, lovrGetError()), 2
 
 void luax_preload(lua_State* L);

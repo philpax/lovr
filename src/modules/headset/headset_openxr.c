@@ -3553,12 +3553,12 @@ static bool openxrHeadsetGetPass(Pass** pass) {
     lovrGraphicsGetBackgroundColor(background[0]);
     lovrPassSetClear(state.simulator.pass, loads, background, LOAD_CLEAR, 0.f);
 
-    float position[3], orientation[4], viewMatrix[16];
+    float position[3] = { 0.f }, orientation[4] = { 0.f, 0.f, 0.f, 1.f }, viewMatrix[16];
     openxrHeadsetGetViewPose(0, position, orientation);
     mat4_fromPose(viewMatrix, position, orientation);
     mat4_invert(viewMatrix);
 
-    float left, right, up, down, projection[16];
+    float left = 0.f, right = 0.f, up = 0.f, down = 0.f, projection[16];
     openxrHeadsetGetViewAngles(0, &left, &right, &up, &down);
     mat4_fov(projection, left, right, up, down, state.clipNear, state.clipFar);
 

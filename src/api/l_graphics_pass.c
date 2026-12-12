@@ -550,7 +550,7 @@ static int l_lovrPassSetBlendState(lua_State* L) {
   int index = 2;
   uint32_t target = lua_type(L, 2) == LUA_TNUMBER ? luax_checku32(L, index++) - 1 : ~0u;
   bool enable = !lua_isnoneornil(L, index);
-  BlendState color, alpha;
+  BlendState color = { 0 }, alpha = { 0 };
   if (enable) {
     if (lua_gettop(L) >= index + 3) {
       color.op = luax_checkenum(L, index + 0, BlendOp, NULL);
