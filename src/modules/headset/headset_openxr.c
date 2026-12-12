@@ -2541,7 +2541,8 @@ static bool openxrHeadsetGetBattery(Device device, float* level, bool* charging)
     return false;
   }
 
-  if (~battery.stateFlags & (XR_BATTERY_STATE_DISPLAY_STATE_VALID_BIT_EXT | XR_BATTERY_STATE_DISPLAY_STATE_NO_BATTERY_BIT_EXT)) {
+  if (!(battery.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_VALID_BIT_EXT) ||
+      (battery.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_NO_BATTERY_BIT_EXT)) {
     return false;
   }
 
