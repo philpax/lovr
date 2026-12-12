@@ -100,8 +100,10 @@ struct Texture {
   gpu_texture* renderView;
   gpu_texture* storageView;
   Material* material;
+  Texture* materialView; // The first layer, for the material of a texture with several
   Sampler* sampler;
   Texture* root;
+  bool weakRoot;
   uint32_t baseLayer;
   uint32_t baseLevel;
   uint64_t memorySize;
@@ -3273,6 +3275,7 @@ void lovrTextureDestroy(void* ref) {
     lovrRelease(texture->sampler, lovrSamplerDestroy);
     if (texture->material) texture->material->sessionDead = true;
     lovrRelease(texture->material, lovrMaterialDestroy);
+    lovrRelease(texture->materialView, lovrTextureDestroy);
     if (texture->sampleViewFloat && texture->sampleViewFloat != texture->gpu) gpu_texture_destroy(texture->sampleViewFloat), lovrFree(texture->sampleViewFloat);
     if (texture->sampleViewUint && texture->sampleViewUint != texture->gpu) gpu_texture_destroy(texture->sampleViewUint), lovrFree(texture->sampleViewUint);
     if (texture->renderView && texture->renderView != texture->gpu) gpu_texture_destroy(texture->renderView), lovrFree(texture->renderView);
@@ -3285,7 +3288,7 @@ void lovrTextureDestroy(void* ref) {
     state.textureMemory -= texture->memorySize;
     lovrFree(texture->sync);
   }
-  if (texture->root != texture) lovrRelease(texture->root, lovrTextureDestroy);
+  if (texture->root != texture && !texture->weakRoot) lovrRelease(texture->root, lovrTextureDestroy);
   lovrFree(texture);
 }
 
@@ -3507,8 +3510,24 @@ Material* lovrTextureToMaterial(Texture* texture) {
         .levelCount = ~0u
       });
       if (!view) return NULL;
+
       texture->material = lovrMaterialCreate(view);
+
+      if (!texture->material) {
+        lovrRelease(view, lovrTextureDestroy);
+        return NULL;
+      }
+
+      // The texture owns the view instead of the material, and the view does not keep the texture
+      // refcounted.  Otherwise the texture, material, and view would keep each other alive.
       lovrRelease(view, lovrTextureDestroy);
+      texture->material->textures[TEXTURE_COLOR] = NULL;
+      texture->materialView = view;
+
+      if (view->root == texture) {
+        view->weakRoot = true;
+        lovrRelease(texture, lovrTextureDestroy);
+      }
     } else {
       texture->material = lovrMaterialCreate(texture);
 

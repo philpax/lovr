@@ -366,6 +366,7 @@ static bool cachedMaterial(void) {
   Material* material = lovrTextureToMaterial(root);
   CHECK(material && lovrMaterialIsValid(material));
   CHECK(material->textures[TEXTURE_COLOR] == NULL && atomic_load(&root->ref) == 1);
+  CHECK(root->materialView && atomic_load(&root->materialView->ref) == 1 && material->bindings[TEXTURE_COLOR + 1].texture.object == root->materialView->gpu);
   lovrRetain(material);
   Pass* pass = lovrPassCreate(NULL);
   lovrPassSetMaterial(pass, material);
