@@ -24,12 +24,33 @@ var headset = {
 
     state.texture = 0;
     state.pass = 0;
-    state.stencil = HEAPU8[config + 8];
+    state.stencil = HEAPU8[config + 7]; // config->stencil
 
     return true;
   },
 
   lovrHeadsetDestroy() {
+    //
+  },
+
+  lovrHeadsetWillExit() {
+    //
+  },
+
+  // Graphics starts and stops without the headset, which holds no GPU objects of its own.
+  lovrHeadsetPrepareGraphics() {
+    return true;
+  },
+
+  lovrHeadsetRequiresPhysicalDevice() {
+    return false;
+  },
+
+  lovrHeadsetBeforeGraphicsDestroy() {
+    return true;
+  },
+
+  lovrHeadsetGraphicsDestroyed() {
     //
   },
 
@@ -66,6 +87,18 @@ var headset = {
   },
 
   lovrHeadsetGetWorldKey(id) {
+    return false;
+  },
+
+  lovrHeadsetGetRecenterStatus() {
+    return 1; // HEADSET_RECENTER_UNSUPPORTED
+  },
+
+  lovrHeadsetGetRecenterSpace() {
+    return 0;
+  },
+
+  lovrHeadsetRecenter() {
     return false;
   },
 
@@ -140,7 +173,9 @@ var headset = {
   },
 
   lovrHeadsetGetFoveation(level, dynamic, mode) {
-    return false;
+    HEAPU32[level >> 2] = 0; // *level = FOVEATION_NONE
+    HEAPU8[dynamic] = false;
+    HEAPU32[mode >> 2] = 0; // *mode = FOVEATION_FIXED
   },
 
   lovrHeadsetSetFoveation(level, dynamic, mode) {
@@ -325,6 +360,7 @@ var headset = {
       HEAPU32[(info >> 2) + 10] = 0; // info.images = NULL
       HEAPU32[(info >> 2) + 11] = 0; // info.label = NULL
       HEAPU32[(info >> 2) + 12] = 0; // info.handle = NULL
+      HEAPU8[info + 52] = false; // info.foreign = false
       state.texture = Module['_lovrTextureCreate'](info);
       stackRestore(stack);
 
@@ -409,11 +445,11 @@ var headset = {
     }
 
     const stack = stackSave();
-    const canvas = stackAlloc(56);
-    HEAPU32.fill(0, canvas >> 2, (canvas + 56) >> 2);
+    const canvas = stackAlloc(64);
+    HEAPU32.fill(0, canvas >> 2, (canvas + 64) >> 2);
     HEAPU32[(canvas >> 2) + 0] = state.texture; // canvas.color[0].texture = state.texture
-    HEAPU32[(canvas >> 2) + 12] = state.depthFormat; // canvas.depthFormat = state.depthFormat
-    HEAPU32[(canvas >> 2) + 13] = 4; // canvas.samples = 4
+    HEAPU32[(canvas >> 2) + 14] = state.depthFormat; // canvas.depthFormat = state.depthFormat
+    HEAPU32[(canvas >> 2) + 15] = 4; // canvas.samples = 4
 
     if (!Module['_lovrPassSetCanvas'](state.pass, canvas)) {
       stackRestore(stack);
@@ -472,6 +508,10 @@ var headset = {
 
   lovrLayerDestroy(ref) {
     //
+  },
+
+  lovrLayerIsValid(layer) {
+    return false;
   },
 
   lovrLayerGetOrigin(layer) {

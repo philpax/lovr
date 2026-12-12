@@ -7,6 +7,18 @@
 #include "core/maf.h"
 #include "util.h"
 #include <stdlib.h>
+#include <stddef.h>
+
+#ifdef __EMSCRIPTEN__
+// headset.js fills these structs by hand.
+_Static_assert(offsetof(HeadsetConfig, stencil) == 7, "headset.js reads HeadsetConfig.stencil");
+_Static_assert(offsetof(TextureInfo, usage) == 28 && offsetof(TextureInfo, handle) == 48 &&
+  offsetof(TextureInfo, foreign) == 52 && sizeof(TextureInfo) == 56, "headset.js writes TextureInfo");
+_Static_assert(offsetof(Canvas, depthFormat) == 56 && offsetof(Canvas, samples) == 60 &&
+  sizeof(Canvas) == 64, "headset.js writes Canvas");
+_Static_assert(FORMAT_RGBA8 == 2 && FORMAT_D24 == 18 && FORMAT_D32F == 19 && FORMAT_D24S8 == 20 &&
+  FORMAT_D32FS8 == 21, "headset.js uses these TextureFormats");
+#endif
 
 StringEntry lovrHeadsetBackend[] = {
   [HEADSET_BACKEND_OPENXR] = ENTRY("openxr"),
