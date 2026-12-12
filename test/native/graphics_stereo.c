@@ -52,6 +52,7 @@ typedef struct {
   bool hasEndTimestamps;
   gpu_timestamp_writes endTimestamps;
   bool ended;
+  bool hasFoveationOffsets;
   unsigned draws;
   unsigned pipelineBinds;
   unsigned viewports;
@@ -94,6 +95,11 @@ void gpu_flush_deferred_after_idle(void) {}
 // An active headset supplies the frame time, so recording never reads the timer module.
 bool lovrHeadsetIsActive(void) { return true; }
 double lovrHeadsetGetDisplayTime(void) { return 0.; }
+// Two views, as the headset's own density map has.
+const float* lovrHeadsetGetFoveationOffsets(void) {
+  static const float offsets[4] = { .1f, 0.f, -.1f, 0.f };
+  return offsets;
+}
 double os_get_time(void) { return 0.; }
 
 gpu_stream* gpu_stream_begin(const char* label) { (void) label; return (gpu_stream*) &streamToken; }
@@ -105,8 +111,8 @@ void gpu_clear_tally(gpu_stream* stream, gpu_tally* tally, uint32_t index, uint3
 void gpu_copy_tally_buffer(gpu_stream* stream, gpu_tally* src, gpu_buffer* dst, uint32_t srcIndex, uint32_t dstOffset, uint32_t count) {
   (void) stream; (void) src; (void) dst; (void) srcIndex; (void) dstOffset; (void) count;
 }
-bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info, bool* slow) {
-  (void) pipeline;
+bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_program_info* program, gpu_pipeline_info* info, bool* slow) {
+  (void) pipeline; (void) program;
   graphicsPipelines++;
   lastPipelineInfo = *info;
   if (slow) *slow = false;
@@ -121,10 +127,11 @@ void gpu_render_begin(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writ
   renderBegins++;
   insideRender = true;
 }
-void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps) {
+void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps, int32_t* offsets, uint32_t offsetCount) {
   (void) stream;
   RecordedPass* pass = currentPass();
   if (canvas->color[0].texture != pass->canvas.color[0].texture || canvas->color[0].resolve != pass->canvas.color[0].resolve) abort();
+  pass->hasFoveationOffsets = offsets != NULL && offsetCount > 0;
   pass->hasEndTimestamps = timestamps != NULL;
   if (timestamps) pass->endTimestamps = *timestamps;
   pass->ended = true;
@@ -343,6 +350,15 @@ static bool densityMaps(void) {
   CHECK(renderBegins == 2);
   CHECK(recorded[0].canvas.foveation == leftMap->gpu && recorded[1].canvas.foveation == rightMap->gpu);
   CHECK(lastPipelineInfo.viewCount == 1 && lastPipelineInfo.foveated);
+  CHECK(!recorded[0].hasFoveationOffsets && !recorded[1].hasFoveationOffsets);
+
+  // Gaze offsets belong to the views of a single render pass.
+  Pass* single = lovrPassCreate(NULL);
+  state.limits.foveationOffsetAlign[0] = state.limits.foveationOffsetAlign[1] = 1;
+  CHECK(lovrPassSetCanvas(single, &(Canvas) { .color[0].texture = left, .foveation = leftMap, .depthFormat = FORMAT_D32F }));
+  CHECK(drawTriangle(single, recording.shader) && submit(single));
+  CHECK(recorded[renderBegins - 1].hasFoveationOffsets);
+  lovrRelease(single, lovrPassDestroy);
 
   // Each rejection leaves the accepted canvas in place.
   Texture* small = createTexture(FORMAT_RGBA8, 32, 1, TEXTURE_SAMPLE | TEXTURE_RENDER);

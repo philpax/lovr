@@ -93,7 +93,7 @@ bool gpu_submit(gpu_stream** streams, uint32_t count, uint32_t tick) {
   return ++submits != failSubmit;
 }
 void gpu_render_begin(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps) { record("render,"); }
-void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps) {}
+void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps, int32_t* offsets, uint32_t offsetCount) {}
 bool gpu_texture_get_external_image(gpu_texture* object, gpu_external_image* image) {
   if (!object || object->view || object->destroyed || rejectImage) return false;
   *image = (gpu_external_image) { .image = 42, .samples = 1 };

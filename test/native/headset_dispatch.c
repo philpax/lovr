@@ -180,7 +180,7 @@ static uint32_t fakeHeadsetCreateVulkanDevice(void* instance, void* info, void* 
 
 UNUSED_OP(const char*, HeadsetGetName, (void), )
 UNUSED_OP(const char*, HeadsetGetDriver, (void), )
-UNUSED_OP(bool, HeadsetIsSeated, (void), )
+UNUSED_OP(HeadsetOrigin, HeadsetGetOrigin, (void), )
 UNUSED_OP(uint32_t, HeadsetGetSessionGeneration, (void), )
 UNUSED_OP(bool, HeadsetIsMainSessionVisible, (void), )
 UNUSED_OP(bool, HeadsetIsVisible, (bool* main), (void) main;)
@@ -191,10 +191,9 @@ UNUSED_OP(bool, HeadsetUpdate, (void), )
 UNUSED_OP(void, HeadsetGetDisplayDimensions, (uint32_t* width, uint32_t* height), (void) width; (void) height;)
 UNUSED_OP(float, HeadsetGetRefreshRate, (void), )
 UNUSED_OP(bool, HeadsetSetRefreshRate, (float refreshRate), (void) refreshRate;)
-UNUSED_OP(void, HeadsetGetFoveation, (FoveationLevel* level, bool* dynamic), (void) level; (void) dynamic;)
-UNUSED_OP(bool, HeadsetSetFoveation, (FoveationLevel level, bool dynamic), (void) level; (void) dynamic;)
+UNUSED_OP(void, HeadsetGetFoveation, (FoveationLevel* level, bool* dynamic, FoveationMode* mode), (void) level; (void) dynamic; (void) mode;)
+UNUSED_OP(bool, HeadsetSetFoveation, (FoveationLevel level, bool dynamic, FoveationMode mode), (void) level; (void) dynamic; (void) mode;)
 UNUSED_OP(bool, HeadsetIsHDR, (void), )
-UNUSED_OP(bool, HeadsetGetHandPose, (Side side, HandPose type, float* position, float* orientation), (void) side; (void) type; (void) position; (void) orientation;)
 UNUSED_OP(bool, HeadsetIsPassthroughSupported, (PassthroughMode mode), (void) mode;)
 UNUSED_OP(PassthroughMode, HeadsetGetPassthrough, (void), )
 UNUSED_OP(bool, HeadsetSetPassthrough, (PassthroughMode mode), (void) mode;)
@@ -248,7 +247,7 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetGetDriver = fakeHeadsetGetDriver,
   .HeadsetGetFeatures = fakeHeadsetGetFeatures,
   .HeadsetGetLayerLimit = fakeHeadsetGetLayerLimit,
-  .HeadsetIsSeated = fakeHeadsetIsSeated,
+  .HeadsetGetOrigin = fakeHeadsetGetOrigin,
   .HeadsetGetRecenterStatus = fakeHeadsetGetRecenterStatus,
   .HeadsetRecenter = fakeHeadsetRecenter,
   .HeadsetStart = fakeHeadsetStart,
@@ -268,7 +267,6 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetGetFoveation = fakeHeadsetGetFoveation,
   .HeadsetSetFoveation = fakeHeadsetSetFoveation,
   .HeadsetIsHDR = fakeHeadsetIsHDR,
-  .HeadsetGetHandPose = fakeHeadsetGetHandPose,
   .HeadsetIsPassthroughSupported = fakeHeadsetIsPassthroughSupported,
   .HeadsetGetPassthrough = fakeHeadsetGetPassthrough,
   .HeadsetSetPassthrough = fakeHeadsetSetPassthrough,
@@ -329,8 +327,8 @@ static bool lifecycle(void) {
   CHECK(lovrHeadsetOpenXROps.WillExit == NULL);
   memset(&fake, 0, sizeof(fake));
   HeadsetConfig config = {
-    .supersample = 1.25f, .dynamicResolution = true, .debug = true, .seated = true,
-    .mask = true, .stencil = true, .antialias = true, .submitDepth = true,
+    .supersample = 1.25f, .dynamicResolution = true, .debug = true, .origin = ORIGIN_BOUNDS,
+    .compressedFoveation = true, .stencil = true, .antialias = true, .submitDepth = true,
     .overlay = true, .overlayOrder = 42, .controllerSkeleton = SKELETON_NATURAL,
     .connect = true, .backend = HEADSET_BACKEND_OPENXR, .extensionCount = 1
   };

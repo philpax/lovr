@@ -628,6 +628,9 @@ typedef struct {
   gpu_shader* shader;
   gpu_shader_flag* flags;
   uint32_t flagCount;
+} gpu_program_info;
+
+typedef struct {
   gpu_draw_mode drawMode;
   gpu_vertex_format vertex;
   gpu_rasterizer_state rasterizer;
@@ -641,15 +644,8 @@ typedef struct {
   const char* label;
 } gpu_pipeline_info;
 
-typedef struct {
-  gpu_shader* shader;
-  gpu_shader_flag* flags;
-  uint32_t flagCount;
-  const char* label;
-} gpu_compute_pipeline_info;
-
-bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info, bool* slow);
-bool gpu_pipeline_init_compute(gpu_pipeline* pipeline, gpu_compute_pipeline_info* info);
+bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_program_info* program, gpu_pipeline_info* info, bool* slow);
+bool gpu_pipeline_init_compute(gpu_pipeline* pipeline, gpu_program_info* program, const char* label);
 void gpu_pipeline_destroy(gpu_pipeline* pipeline);
 void gpu_pipeline_get_cache(void* data, size_t* size);
 
@@ -696,6 +692,7 @@ typedef struct {
   gpu_save_op save, stencilSave;
   float clear;
   uint8_t stencilClear;
+  bool readonly;
 } gpu_depth_attachment;
 
 typedef struct {
@@ -768,7 +765,7 @@ typedef struct {
 gpu_stream* gpu_stream_begin(const char* label);
 bool gpu_stream_end(gpu_stream* stream);
 void gpu_render_begin(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps);
-void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps);
+void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps, int32_t* offsets, uint32_t offsetCount);
 void gpu_compute_begin(gpu_stream* stream, gpu_timestamp_writes* timestamps);
 void gpu_compute_end(gpu_stream* stream, gpu_timestamp_writes* timestamps);
 void gpu_set_viewport(gpu_stream* stream, float viewport[4], float depthRange[2]);
@@ -893,6 +890,7 @@ typedef struct {
   uint32_t pushConstantSize;
   uint32_t indirectDrawCount;
   uint32_t instances;
+  uint32_t foveationOffsetAlign[2];
   float anisotropy;
   float pointSize;
 } gpu_limits;

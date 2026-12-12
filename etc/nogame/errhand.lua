@@ -1,7 +1,7 @@
 function lovr.errhand(message)
-  local traceback = (debug and debug.traceback('', 4) or ''):gsub('\n[^\n]+$', ''):gsub('\t', ''):gsub('stack traceback:', '\nStack:\n')
+  local traceback = (debug and debug.traceback('', 4) or ''):gsub('stack traceback:', ''):gsub('\n[^\n]*$', ''):gsub('^\n+', ''):gsub('\t', '')
 
-  print('Error:\n\n' .. tostring(message) .. traceback)
+  print('Error:\n\n' .. tostring(message) .. '\n\nStack:\n\n' .. traceback)
 
   local hasHeadset = lovr.headset and (lovr.headset.isActive() or lovr.system.isWindowOpen())
 
@@ -24,9 +24,12 @@ function lovr.errhand(message)
   local panel = 1
   local stackColumnWidth = 0
   local sourceScroll = 0
+  local mounted = lovr.headset and lovr.headset.isActive() and lovr.headset.isMounted()
   local dirty = true
 
   local thumbsticks = {}
+  local layerPass
+  local layer
 
   local ok, font = pcall(lovr.graphics.newFont, 'ZhiMaMono-Regular.ttf')
 
@@ -43,6 +46,7 @@ function lovr.errhand(message)
   end
 
   local function scrollSource(value)
+    if not stack[level].lines then return end
     local limit = math.max(#stack[level].lines * textSize - (layout.source.h - 2 * padding), 0)
     sourceScroll = clamp(value, 0, limit)
   end
@@ -53,8 +57,8 @@ function lovr.errhand(message)
     level = clamp(index, 1, #stack)
     frame = stack[level]
 
-    if level ~= prev and stack[level].lines and stack[level].currentline ~= -1 then
-      scrollSource((frame.currentline + .5) * textSize - (layout.source.h - padding) / 2)
+    if level ~= prev and layout.source and stack[level].lines and stack[level].currentline ~= -1 then
+      scrollSource(frame.currentline * textSize - (layout.source.h - padding) / 2)
     end
   end
 
@@ -73,19 +77,20 @@ function lovr.errhand(message)
         depth = depth
       }
 
-      row.contents = type(row.value) == 'string' and string.format("'%s'", row.value) or tostring(row.value)
-      row.contents = row.contents:gsub('\n', '\\n')
+      row.rawcontents = tostring(value)
+      row.contents = (type(value) == 'string' and string.format("'%s'", value) or row.rawcontents):gsub('\n', '\\n')
 
-      if #row.contents > 10000 then
-        row.contents = row.contents:sub(1, 10000) .. '...'
+      if #row.contents > 1000 then
+        row.contents = row.contents:sub(1, 1000) .. '...'
       end
+
+      row.expandable = type(value) == 'table' or row.rawcontents:match('\n')
+      row.id = row.expandable and (id .. string.format('%s:%p', name, value))
 
       table.insert(frame.rows, row)
 
-      if type(value) == 'table' then
-        row.id = id .. string.format('%p:%s', name, value)
-
-        if frame.expanded[row.id] then
+      if frame.expanded[row.id] then
+        if type(value) == 'table' then
           if next(value) then
             for k, v in pairs(value) do
               halp(tostring(k), v, row, row.id, depth + 1)
@@ -94,7 +99,20 @@ function lovr.errhand(message)
             table.insert(frame.rows, {
               name = '',
               value = nil,
+              rawcontents = '<empty>',
               contents = '<empty>',
+              parent = row,
+              index = #frame.rows + 1,
+              depth = depth + 1
+            })
+          end
+        else
+          for line in row.rawcontents:gmatch('[^\n]+') do
+            table.insert(frame.rows, {
+              name = '',
+              value = line,
+              rawcontents = line,
+              contents = #line > 1000 and (line:sub(1, 1000) .. '...') or line,
               parent = row,
               index = #frame.rows + 1,
               depth = depth + 1
@@ -117,7 +135,15 @@ function lovr.errhand(message)
     frame.scroll = clamp(frame.scroll, frame.rowIndex * textSize - (layout.variables.h - 2 * padding), (frame.rowIndex - 1) * textSize)
   end
 
-  local function resize(width, height)
+  local function relayout()
+    local width, height
+
+    if mounted then
+      width, height = select(3, layer:getViewport())
+    else
+      width, height = lovr.system.getWindowDimensions()
+    end
+
     layout.message = {
       x = padding,
       y = padding + margin,
@@ -147,6 +173,10 @@ function lovr.errhand(message)
       w = width / 2 - 1.5 * padding,
       h = height - padding - rowY
     }
+
+    scrollSource(sourceScroll)
+    ensureVariableVisible()
+    dirty = true
   end
 
   local function up()
@@ -192,7 +222,7 @@ function lovr.errhand(message)
   local function right()
     if panel == 3 then
       local row = frame.rows[frame.rowIndex]
-      if row and type(row.value) == 'table' then
+      if row and row.expandable then
         frame.expanded[row.id] = true
         buildVariableTable(frame)
         ensureVariableVisible()
@@ -229,8 +259,6 @@ function lovr.errhand(message)
   local function render(pass)
     if not pass then return end
 
-    resize(pass:getDimensions())
-
     local function section(pass, title, layout, focused, callback)
       local x, y, w, h = layout.x, layout.y, layout.w, layout.h
       local titleWidth = font:getWidth(title) * headerSize
@@ -239,7 +267,7 @@ function lovr.errhand(message)
 
       -- Border
       pass:setColor(focused and 0x6747c4 or 0x404040)
-      pass:roundrect(x + w / 2, y + h / 2, 0, w + border, h + border, 0, nil, borderRadius, 4)
+      pass:roundrect(x + w / 2, y + h / 2, 0, w + border, h + border, 0, nil, borderRadius + border / 2, 4)
 
       -- Background
       pass:setColor(.11, .10, .14)
@@ -324,7 +352,7 @@ function lovr.errhand(message)
     end)
   end
 
-  if debug then
+  if debug and _VERSION ~= 'Luau' then
     for i = 4, 50 do
       local frame = debug.getinfo(i, 'Snufl')
 
@@ -411,40 +439,36 @@ function lovr.errhand(message)
 
       buildVariableTable(frame)
     end
-
-    while #stack > 0 and stack[#stack].short_src and (stack[#stack].short_src:match('boot.lua') or stack[#stack].short_src:match('[C]')) do
-      table.remove(stack)
-    end
-
-    if #stack == 0 then
-      table.insert(stack, {
-        label = '<none>',
-        short_src = '',
-        variables = {},
-        expanded = {},
-        rows = {},
-        rowIndex = 1,
-        scroll = 0
-      })
-    end
-
-    local index = 1
-
-    while index < #stack and stack[index].what == 'C' or (stack[index].short_src and stack[index].short_src:match('^%[vector%]')) do
-      index = index + 1
-    end
-
-    -- Need to compute layout so setLevel knows where to scroll
-    if lovr.headset and lovr.headset.isActive() then
-      resize(lovr.headset.getDisplayDimensions())
-    elseif lovr.system.isWindowOpen() then
-      resize(lovr.system.getWindowDimensions())
-    end
-
-    setLevel(index)
   end
 
+  while #stack > 0 and stack[#stack].short_src and (stack[#stack].short_src:match('boot.lua') or stack[#stack].short_src:match('[C]')) do
+    table.remove(stack)
+  end
+
+  if #stack == 0 then
+    table.insert(stack, {
+      label = '<none>',
+      short_src = '',
+      variables = {},
+      expanded = {},
+      rows = {},
+      rowIndex = 1,
+      scroll = 0
+    })
+  end
+
+  local index = 1
+
+  while index < #stack and stack[index].what == 'C' or (stack[index].short_src and stack[index].short_src:match('^%[vector%]')) do
+    index = index + 1
+  end
+
+  setLevel(index)
+
   if lovr.audio then lovr.audio.stop() end
+
+  lovr.system.setKeyRepeat(true)
+  lovr.system.setMouseMode('normal')
 
   if not lovr.headset or lovr.headset.getPassthrough() == 'opaque' then
     lovr.graphics.setBackgroundColor(.11, .10, .14)
@@ -461,8 +485,7 @@ function lovr.errhand(message)
     layerPass = lovr.graphics.newPass()
   end
 
-  lovr.system.setKeyRepeat(true)
-  lovr.system.setMouseMode('normal')
+  relayout()
 
   return function()
     lovr.timer.step()
@@ -477,9 +500,11 @@ function lovr.errhand(message)
         return 'restart', lovr.restart and lovr.restart()
       elseif name == 'filechanged'then
         lovr.event.restart()
+      elseif name == 'mount' then
+        mounted = a
+        relayout()
       elseif name == 'resize' then
-        resize(a, b)
-        dirty = true
+        relayout()
       elseif name == 'keypressed' then
         if a == 'f5' then
           lovr.event.restart()
@@ -507,7 +532,7 @@ function lovr.errhand(message)
           focusNextPanel()
           dirty = true
         end
-      elseif name == 'wheelmoved' then
+      elseif name == 'wheelmoved' and not mounted then
         local dy = b
         local mx, my = lovr.system.getMousePosition()
         if inside(mx, my, layout.source) then
@@ -518,7 +543,7 @@ function lovr.errhand(message)
           clampVariableScroll()
           dirty = true
         end
-      elseif name == 'mousepressed' and c == 1 then
+      elseif name == 'mousepressed' and c == 1 and not mounted then
         local x, y = a, b
         if inside(x, y, layout.stack) then
           local row = 1 + math.floor((y - padding - layout.stack.y) / textSize)
@@ -535,7 +560,7 @@ function lovr.errhand(message)
           if index >= 1 and index <= #frame.rows then
             local row = frame.rows[index]
             frame.rowIndex = index
-            if type(row.value) == 'table' then
+            if row.expandable then
               frame.expanded[row.id] = not frame.expanded[row.id]
               buildVariableTable(frame)
               ensureVariableVisible()
@@ -592,18 +617,15 @@ function lovr.errhand(message)
           if math.abs(dy) > math.abs(dx) then
             if dy > 0 then
               up()
-              dirty = true
             else
               down()
-              dirty = true
             end
           elseif dx > 0 then
             right()
-            dirty = true
           else
             left()
-            dirty = true
           end
+          dirty = true
         elseif panel == 2 and math.abs(dy) > .2 then
           scrollSource(sourceScroll - (dy > 0 and dy - .2 or dy + .2) * textSize * .8)
           dirty = true
@@ -615,13 +637,14 @@ function lovr.errhand(message)
 
     if dirty then
       window = lovr.system.isWindowOpen() and lovr.graphics.getWindowPass()
-      render(window)
 
-      if layer and layer:getTexture() then
+      if mounted and layer and layer:getTexture() then
         quad = layerPass
         quad:setCanvas(layer:getTexture())
         quad:setClear(.11, .10, .14)
         render(quad)
+      else
+        render(window)
       end
 
       dirty = false

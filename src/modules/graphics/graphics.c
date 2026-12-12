@@ -163,8 +163,8 @@ struct Shader {
   Shader* parent;
   gpu_shader* gpu;
   gpu_pipeline* computePipeline;
-  map_t pipelineLookup;
   ShaderInfo info;
+  map_t pipelines;
   Layout* layout;
   uint32_t workgroupSize[3];
   bool hasCustomAttributes;
@@ -188,6 +188,11 @@ struct Shader {
   gpu_shader_flag* flags;
   uint32_t* flagLookup;
   char* names;
+};
+
+enum {
+  MATERIAL_ALPHA_CUTOFF = (1 << 0),
+  MATERIAL_NORMAL_MAP = (1 << 1)
 };
 
 typedef struct {
@@ -227,7 +232,8 @@ struct Material {
   atomic_uint ref;
   Material* externalDestroyNext;
   bool sessionDead;
-  uint32_t index;
+  uint16_t index;
+  uint16_t flags;
   MaterialBlock* block;
   uint32_t bufferTick;
   uint32_t bundleTick;
@@ -562,6 +568,16 @@ typedef struct {
   Buffer* buffer;
 } Tally;
 
+typedef struct PipelineJob {
+  struct PipelineJob* next;
+  Shader* shader;
+  uint64_t hash;
+  gpu_program_info program;
+  gpu_pipeline_info* info;
+  uint64_t pipeline;
+  char* error;
+} PipelineJob;
+
 struct Pass {
   atomic_uint ref;
   bool sessionDead;
@@ -572,6 +588,7 @@ struct Pass {
   BufferAllocator buffers;
   CachedShape geocache[16];
   AccessBlock* access[2];
+  PipelineJob* pipelineJobs;
   gpu_canvas target;
   Canvas canvas;
   bool tempColor[4];
@@ -608,14 +625,6 @@ struct Pass {
   char* label;
 };
 
-typedef struct PipelineJob {
-  struct PipelineJob* next;
-  gpu_pipeline_info* info;
-  gpu_pipeline* pipeline;
-  atomic_bool done;
-  char* error;
-} PipelineJob;
-
 static thread_local struct {
   Allocator stack;
 } thread;
@@ -636,8 +645,9 @@ static struct {
   gpu_device_info device;
   gpu_features features;
   gpu_limits limits;
-  atomic_uint bufferMemory;
-  atomic_uint textureMemory;
+  atomic_ullong bufferMemory;
+  atomic_ullong textureMemory;
+  atomic_uint pipelineCount;
   mtx_t lock;
   bool lockReady;
   atomic_bool submissionFailed;
@@ -879,12 +889,14 @@ bool lovrGraphicsInit(GraphicsConfig* config) {
     return false;
   }
 
+  // Pipelines have to fit in u64 since they are stored directly in map_t entries
+  if (gpu_sizeof_pipeline() != sizeof(uint64_t)) lovrUnreachable();
+
   state.config = *config;
   state.timingEnabled = config->debug;
 
   state.lockReady = mtx_init(&state.lock, mtx_plain) == thrd_success;
   lovrAssertGoto(fail, state.lockReady, "Failed to create mutex");
-
 
   gpu_slot builtinSlots[] = {
     { .number = 0, .type = GPU_SLOT_UNIFORM_BUFFER, .stages = GPU_STAGE_GRAPHICS }, // Globals
@@ -1057,6 +1069,10 @@ void lovrGraphicsDestroy(void) {
     memset(&thread, 0, sizeof(thread));
     return;
   }
+  while (atomic_load(&state.textureUploads) > 0 || atomic_load(&state.glyphJobs) > 0) {
+    job_spin();
+  }
+  lovrFree(atomic_exchange(&state.textureUploadError, NULL));
   if (!gpu_begin_teardown()) {
     if (state.initialized) atomic_fetch_add(&ref, 1);
     lovrSetError("GPU teardown: %s", gpu_get_error());
@@ -1156,6 +1172,7 @@ void lovrGraphicsGetFeatures(GraphicsFeatures* features) {
   features->depthClamp = state.features.depthClamp;
   features->depthResolve = state.features.depthResolve;
   features->raytracing = state.features.rayQuery;
+  features->foveation = state.features.foveation;
   features->shaderDrawParameters = state.features.shaderDrawParameters;
   features->indirectDrawFirstInstance = state.features.indirectDrawFirstInstance;
   features->packedBuffers = state.features.packedBuffers;
@@ -1219,8 +1236,9 @@ void lovrGraphicsGetStats(GraphicsStats* stats) {
     stats->memoryUsage = ~0ull;
   }
 
-  stats->bufferMemory = state.bufferMemory;
-  stats->textureMemory = state.textureMemory;
+  stats->bufferMemory = atomic_load(&state.bufferMemory);
+  stats->textureMemory = atomic_load(&state.textureMemory);
+  stats->pipelines = atomic_load(&state.pipelineCount);
 }
 
 uint32_t lovrGraphicsGetFormatSupport(uint32_t format, uint32_t features) {
@@ -1346,65 +1364,29 @@ static bool recordComputePass(Pass* pass, gpu_stream* stream, gpu_timestamp_writ
 
 static void compilePipeline(void* arg) {
   PipelineJob* job = arg;
-  if (!gpu_pipeline_init_graphics(job->pipeline, job->info, NULL)) {
+  if (!gpu_pipeline_init_graphics((gpu_pipeline*) &job->pipeline, &job->program, job->info, NULL)) {
     const char* error = gpu_get_error();
     job->error = lovrStrdup(error);
   }
-  job->done = true;
 }
 
-static bool finishPipelineJobs(PipelineJob* jobs, bool success) {
-  while (jobs) {
-    PipelineJob* job = jobs;
-    while (!job->done) job_spin();
-    if (job->error) {
-      if (success) lovrSetError("Failed to compile GPU pipeline: %s", job->error);
+static bool waitForPipelines(Pass* pass, atomic_uint* counter) {
+  while (atomic_load(counter) > 0) {
+    job_spin();
+  }
+
+  bool success = true;
+
+  for (PipelineJob* job = pass->pipelineJobs; job; job = job->next) {
+    if (!job->error) continue;
+    if (success) {
+      lovrSetError("Failed to compile GPU pipeline: %s", job->error);
       success = false;
-      lovrFree(job->error);
     }
-    jobs = job->next;
+    lovrFree(job->error);
   }
+
   return success;
-}
-
-static gpu_pipeline* getShaderPipeline(Shader* shader, gpu_pipeline_info* info, PipelineJob** jobs) {
-  // A cache belongs to the exact shader specialization, not reusable shader/flag addresses.
-  map_t* lookup = &shader->pipelineLookup;
-  if (!lookup->hashes) map_init(lookup, 4);
-  uint64_t hash = hash64(info, sizeof(gpu_pipeline_info));
-  uint64_t value = map_get(lookup, hash);
-  if (value != MAP_NIL) return (gpu_pipeline*) (uintptr_t) value;
-
-  PipelineJob* job = allocate(&thread.stack, sizeof(PipelineJob));
-  job->info = info;
-  job->pipeline = lovrCalloc(gpu_sizeof_pipeline());
-  job->done = false;
-  job->error = NULL;
-
-  bool slow;
-  if (!gpu_pipeline_init_graphics(job->pipeline, info, &slow)) {
-    lovrSetError("Failed to create GPU pipeline: %s", gpu_get_error());
-    gpu_pipeline_destroy(job->pipeline);
-    lovrFree(job->pipeline);
-    return NULL;
-  }
-
-  // Passes retain their shaders until recording and all pipeline workers have finished.
-  map_set(lookup, hash, (uint64_t) (uintptr_t) job->pipeline);
-#ifdef LOVR_DISABLE_THREAD
-  if (slow) {
-    compilePipeline(job);
-    slow = false;
-  }
-#endif
-  if (slow) {
-    if (!job_start(compilePipeline, job)) compilePipeline(job);
-  } else if (!job->done) {
-    job->done = true;
-  }
-  job->next = *jobs;
-  *jobs = job;
-  return job->pipeline;
 }
 
 static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_writes* timestamps) {
@@ -1419,21 +1401,71 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
   Draw* draw = pass->draws;
   Draw* previous = NULL;
 
-  // List of pipeline jobs offloaded to worker threads (we must wait for them before doing draws)
-  PipelineJob* pipelineJobs = NULL;
+  // How many pipeline jobs we need to wait for before doing draws
+  atomic_uint pipelineCounter = 0;
 
   for (uint32_t i = 0; i < pass->drawCount; i++, previous = draw, draw++) {
     // If the draw uses the same pipeline as the previous draw, use that
-    if (previous && draw->pipelineInfo == previous->pipelineInfo) {
+    if (previous && draw->shader == previous->shader && draw->pipelineInfo == previous->pipelineInfo && draw->material->flags == previous->material->flags) {
       draw->pipeline = previous->pipeline;
       continue;
     }
 
-    draw->pipeline = getShaderPipeline(draw->shader, draw->pipelineInfo, &pipelineJobs);
-    if (!draw->pipeline) return finishPipelineJobs(pipelineJobs, false);
-  }
+    // Otherwise, look up the pipeline in the shader's lookup table
+    uint64_t hash = hash64(draw->pipelineInfo, sizeof(gpu_pipeline_info)) ^ draw->material->flags;
+    uint64_t* value = map_getp(&draw->shader->pipelines, hash);
 
-  if (!finishPipelineJobs(pipelineJobs, true)) return false;
+    if (value) {
+      draw->pipeline = (gpu_pipeline*) value;
+      continue;
+    }
+
+    // If it's not in the lookup, search through the linked list of new pipelines
+    PipelineJob* job = pass->pipelineJobs;
+    while (job && (job->shader != draw->shader || job->hash != hash)) {
+      job = job->next;
+    }
+
+    if (!job) {
+      // If we couldn't find a pipeline to use, compile a new one
+      job = allocate(&pass->allocator, sizeof(PipelineJob));
+      job->shader = draw->shader;
+      job->hash = hash;
+      job->info = draw->pipelineInfo;
+      job->error = NULL;
+
+      gpu_shader_flag materialFlags[] = {
+        { .id = 1006, .value.b32 = draw->material->flags & MATERIAL_ALPHA_CUTOFF },
+        { .id = 1008, .value.b32 = draw->material->flags & MATERIAL_NORMAL_MAP }
+      };
+
+      job->program.shader = draw->shader->gpu;
+      job->program.flagCount = draw->shader->overrideCount + COUNTOF(materialFlags);
+      job->program.flags = allocate(&thread.stack, job->program.flagCount * sizeof(gpu_shader_flag));
+      memcpy(job->program.flags, draw->shader->flags, draw->shader->overrideCount * sizeof(gpu_shader_flag));
+      memcpy(job->program.flags + draw->shader->overrideCount, materialFlags, COUNTOF(materialFlags) * sizeof(gpu_shader_flag));
+
+#ifdef LOVR_DISABLE_THREAD
+      compilePipeline(job);
+#else
+      bool slow;
+      if (!gpu_pipeline_init_graphics((gpu_pipeline*) &job->pipeline, &job->program, job->info, &slow)) {
+        lovrSetError("Failed to create GPU pipeline: %s", gpu_get_error());
+        goto fail;
+      }
+
+      // The pipeline is going to be slow to compile, try to offload it to a worker thread
+      if (slow && !job_start(compilePipeline, job, &pipelineCounter)) {
+        compilePipeline(job);
+      }
+#endif
+
+      job->next = pass->pipelineJobs;
+      pass->pipelineJobs = job;
+    }
+
+    draw->pipeline = (gpu_pipeline*) &job->pipeline;
+  }
 
   // Render area
 
@@ -1571,9 +1603,9 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
   if (activeDrawCount == 0) {
     for (uint32_t v = 0; v < targetCount; v++) {
       gpu_render_begin(stream, &targets[v], v == 0 ? timestamps : NULL);
-      gpu_render_end(stream, &targets[v], v == targetCount - 1 ? timestamps : NULL);
+      gpu_render_end(stream, &targets[v], v == targetCount - 1 ? timestamps : NULL, NULL, 0);
     }
-    return true;
+    return waitForPipelines(pass, &pipelineCounter);
   }
 
   // Builtins
@@ -1590,7 +1622,7 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
 
   // Globals
   view = getBuffer(GPU_BUFFER_STREAM, sizeof(Globals), align);
-  if (!view.buffer) return false;
+  if (!view.buffer) goto fail;
   builtins[0].buffer = (gpu_buffer_binding) { view.buffer, view.offset, view.extent };
   Globals* global = view.pointer;
   global->resolution[0] = pass->width;
@@ -1604,14 +1636,14 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
   // Cameras
   uint32_t padding = (6 - pass->views + stereo) * sizeof(Camera); // Ensure shader can always access all 6 cameras, including from the second stereo view
   view = getBuffer(GPU_BUFFER_STREAM, pass->cameraCount * pass->views * sizeof(Camera) + padding, align);
-  if (!view.buffer) return false;
+  if (!view.buffer) goto fail;
   builtins[1].buffer = (gpu_buffer_binding) { view.buffer, view.offset, 6 * sizeof(Camera) };
   memcpy(view.pointer, pass->cameras, pass->cameraCount * pass->views * sizeof(Camera));
 
   // DrawData
   uint32_t alignedDrawCount = ALIGN(activeDrawCount, 256);
   view = getBuffer(GPU_BUFFER_STREAM, alignedDrawCount * sizeof(DrawData), align);
-  if (!view.buffer) return false;
+  if (!view.buffer) goto fail;
   builtins[2].buffer = (gpu_buffer_binding) { view.buffer, view.offset, 256 * sizeof(DrawData) };
   DrawData* data = view.pointer;
 
@@ -1637,7 +1669,7 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
   }
 
   gpu_bundle* builtinBundle = getBundle(state.builtinLayout, builtins, COUNTOF(builtins));
-  if (!builtinBundle) return false;
+  if (!builtinBundle) goto fail;
 
   // Bundles
 
@@ -1653,7 +1685,7 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
     if (draw->bindings) {
       draw->bundle = getBundle(draw->shader->layout, draw->bindings, draw->shader->resourceCount);
       if (!draw->bundle) {
-        return false;
+        goto fail;
       }
     } else {
       draw->bundle = NULL;
@@ -1679,6 +1711,10 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
   targets[0].pixelTally = targets[1].pixelTally = pass->target.pixelTally;
 
   // Do the thing!
+
+  if (!waitForPipelines(pass, &pipelineCounter)) {
+    return false;
+  }
 
   for (uint32_t v = 0; v < targetCount; v++) {
     uint8_t tally = 0xff;
@@ -1799,7 +1835,27 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
       gpu_tally_finish(stream, pass->tally.gpu, tally * pass->views + (stereo ? v : 0));
     }
 
-    gpu_render_end(stream, &targets[v], v == targetCount - 1 ? timestamps : NULL);
+    // Offsets are per view of a multiview canvas. The headset that renders to a stereo canvas has none.
+    int32_t ioffsets[4];
+    uint32_t offsetCount = 0;
+
+#ifndef LOVR_DISABLE_HEADSET
+    const float* offsets = canvas->foveation && !stereo ? lovrHeadsetGetFoveationOffsets() : NULL;
+
+    if (offsets) {
+      float sx = (float) pass->target.area[2] / pass->width;
+      float sy = (float) pass->target.area[3] / pass->height;
+      int32_t ax = (int32_t) state.limits.foveationOffsetAlign[0];
+      int32_t ay = (int32_t) state.limits.foveationOffsetAlign[1];
+      ioffsets[0] = (int32_t) roundf((-1.f + sx + offsets[0] * sx) * (pass->width * .5f) / ax) * ax;
+      ioffsets[1] = (int32_t) roundf((-1.f + sy + offsets[1] * sy) * (pass->height * .5f) / ay) * ay;
+      ioffsets[2] = (int32_t) roundf((-1.f + sx + offsets[2] * sx) * (pass->width * .5f) / ax) * ax;
+      ioffsets[3] = (int32_t) roundf((-1.f + sy + offsets[3] * sy) * (pass->height * .5f) / ay) * ay;
+      offsetCount = 2;
+    }
+#endif
+
+    gpu_render_end(stream, &targets[v], v == targetCount - 1 ? timestamps : NULL, ioffsets, offsetCount);
   }
 
   // Automipmap
@@ -1873,11 +1929,14 @@ static bool recordRenderPass(Pass* pass, gpu_stream* stream, gpu_timestamp_write
   }
 
   return true;
+fail:
+  waitForPipelines(pass, &pipelineCounter);
+  return false;
 }
 
 static Readback* lovrReadbackCreateTimestamp(Pass** passes, uint32_t count);
 
-static void syncAttachment(Texture* texture, bool depth, bool resolve, bool load, bool temporary) {
+static void syncAttachment(Texture* texture, gpu_barrier* barrier, bool depth, bool resolve, bool load, bool temporary, bool readonly) {
   if (!texture) return;
 
   Access access = {
@@ -1885,18 +1944,20 @@ static void syncAttachment(Texture* texture, bool depth, bool resolve, bool load
     .object = texture
   };
 
-  bool read = !temporary && load;
+  bool read = !temporary && (load || readonly);
+  bool write = !readonly;
 
   // Depth resolve operations act like color resolves w.r.t. sync
   if (!depth || resolve || temporary) {
     access.phase = GPU_PHASE_COLOR;
-    access.cache = GPU_CACHE_COLOR_WRITE | (read ? GPU_CACHE_COLOR_READ : 0);
+    access.cache = (write ? GPU_CACHE_COLOR_WRITE : 0) | (read ? GPU_CACHE_COLOR_READ : 0);
   } else {
     access.phase = read ? GPU_PHASE_DEPTH_EARLY : GPU_PHASE_DEPTH_LATE;
-    access.cache = GPU_CACHE_DEPTH_WRITE | (read ? GPU_CACHE_DEPTH_READ : 0);
+    access.cache = (write ? GPU_CACHE_DEPTH_WRITE : 0) | (read ? GPU_CACHE_DEPTH_READ : 0);
   }
 
   syncResource(&access, access.sync->barrier);
+  access.sync->barrier = barrier;
 
   if (texture->info.mipmaps > 1) {
     access.sync->writePhase = GPU_PHASE_BLIT;
@@ -1909,6 +1970,26 @@ static void syncAttachment(Texture* texture, bool depth, bool resolve, bool load
   }
 }
 
+// Uploads run without the lock and can need it, so this drops it while it waits. It must run before
+// anything is recorded that another thread's submission could take with it.
+static bool waitForUploads(void) {
+  while (atomic_load(&state.textureUploads) > 0 || atomic_load(&state.glyphJobs) > 0) {
+    mtx_unlock(&state.lock);
+    job_spin();
+    mtx_lock(&state.lock);
+  }
+
+  char* error = atomic_exchange(&state.textureUploadError, NULL);
+
+  if (error) {
+    lovrSetError("Error uploading to texture: %s", error);
+    lovrFree(error);
+    return false;
+  }
+
+  return true;
+}
+
 bool lovrGraphicsSubmit(Pass** passes, uint32_t count) {
   if (externalHandoff || state.submissionFailed) {
     lovrSetError("Graphics submission is unavailable");
@@ -1919,7 +2000,7 @@ bool lovrGraphicsSubmit(Pass** passes, uint32_t count) {
   }
   pollReadbacks();
   mtx_lock(&state.lock);
-  bool success = submitLocked(passes, count);
+  bool success = waitForUploads() && submitLocked(passes, count);
   mtx_unlock(&state.lock);
   return success;
 }
@@ -1974,8 +2055,8 @@ static bool submitLocked(Pass** passes, uint32_t count) {
       Attachment* attachment = &canvas->color[a];
       bool load = pass->target.color[a].load == GPU_LOAD_OP_KEEP;
       if (attachment->texture == state.window) continue;
-      syncAttachment(attachment->texture, false, false, load, pass->tempColor[a]);
-      syncAttachment(attachment->resolve, false, true, false, false);
+      syncAttachment(attachment->texture, &renderBarriers[i], false, false, load, pass->tempColor[a], false);
+      syncAttachment(attachment->resolve, &renderBarriers[i], false, true, false, false, false);
       xrCanvas |= attachment->texture->info.xr || (attachment->resolve && attachment->resolve->info.xr);
     }
 
@@ -1983,15 +2064,15 @@ static bool submitLocked(Pass** passes, uint32_t count) {
     if (canvas->depth.texture) {
       Attachment* attachment = &canvas->depth;
       bool load = pass->target.depth.load == GPU_LOAD_OP_KEEP;
-      syncAttachment(attachment->texture, true, false, load, pass->tempDepth);
-      syncAttachment(attachment->resolve, true, true, false, false);
+      syncAttachment(attachment->texture, &renderBarriers[i], true, false, load, pass->tempDepth, pass->canvas.readonlyDepth);
+      syncAttachment(attachment->resolve, &renderBarriers[i], true, true, false, false, false);
       xrCanvas |= attachment->texture->info.xr || (attachment->resolve && attachment->resolve->info.xr);
     }
 
     // The second view of a stereo canvas, which resolves into its texture when the pass is multisampled
     if (canvas->stereo) {
       bool load = pass->target.color[0].load == GPU_LOAD_OP_KEEP;
-      syncAttachment(canvas->stereo, false, pass->tempColor[0], load && !pass->tempColor[0], false);
+      syncAttachment(canvas->stereo, &renderBarriers[i], false, pass->tempColor[0], load && !pass->tempColor[0], false, false);
     }
 
     // Fragment density maps
@@ -2104,9 +2185,22 @@ static bool submitLocked(Pass** passes, uint32_t count) {
 
     gpu_sync(stream, &computeBarriers[i], 1);
 
-    if (!recordRenderPass(pass, stream, &renderTimestamps)) {
-      goto fail;
+    bool success = recordRenderPass(pass, stream, &renderTimestamps);
+
+    // Merge any new pipelines into the pipeline lookup
+    for (PipelineJob* job = pass->pipelineJobs; job; job = job->next) {
+      if (job->error) continue;
+      if (map_getp(&job->shader->pipelines, job->hash)) {
+        gpu_pipeline_destroy((gpu_pipeline*) &job->pipeline);
+      } else {
+        map_set(&job->shader->pipelines, job->hash, job->pipeline);
+        atomic_fetch_add(&state.pipelineCount, 1);
+      }
     }
+
+    pass->pipelineJobs = NULL;
+
+    if (!success) goto fail;
 
     gpu_sync(stream, &renderBarriers[i], 1);
 
@@ -2200,7 +2294,6 @@ static bool submitLocked(Pass** passes, uint32_t count) {
         block->tick = state.tick;
       }
     }
-
   }
 
   // All of the buffers after the front of the 'current' list are the buffers that filled up while
@@ -2220,22 +2313,6 @@ static bool submitLocked(Pass** passes, uint32_t count) {
       recycleBlocks(allocator, allocator->current->next);
       allocator->current->next = NULL;
     }
-  }
-
-  while (atomic_load(&state.textureUploads) > 0) {
-    job_spin();
-  }
-
-  char* error = atomic_exchange(&state.textureUploadError, NULL);
-
-  if (error) {
-    lovrSetError("Error uploading to texture: %s", error);
-    lovrFree(error);
-    goto fail;
-  }
-
-  while (atomic_load(&state.glyphJobs) > 0) {
-    job_spin();
   }
 
   lovrAssertGoto(fail, gpu_submit(streams, streamCount, state.tick++), "Failed to submit GPU command buffers: %s", gpu_get_error());
@@ -2265,8 +2342,10 @@ bool lovrGraphicsHandoffTexture(Texture* texture, lovrGraphicsExternalCallback c
   lovrRetain(texture);
   pollReadbacks();
   mtx_lock(&state.lock);
+  bool ready = waitForUploads();
   externalHandoff = true;
   bool success = false;
+  if (!ready) goto done;
   if (state.submissionFailed || !lovrTextureIsValid(texture) || texture->root != texture || !texture->gpu ||
       !gpu_texture_get_external_image(texture->gpu, &image)) {
     lovrSetError("Graphics external handoff requires an available owned root texture");
@@ -2773,7 +2852,13 @@ static void lovrTextureUpload(void* arg) {
 
   for (uint32_t level = 0; level < levelCount; level++) {
     void** layers = &data[level * info->layers];
-    layerSizes[level] = lovrImageGetLayerSize(info->images[0], level);
+    size_t size = lovrImageGetLayerSize(info->images[0], level);
+
+    if (size > UINT_MAX) {
+      atomic_store(&state.textureUploadError, lovrStrdup("Image data is too big!"));
+    }
+
+    layerSizes[level] = (uint32_t) size;
 
     for (uint32_t layer = 0; layer < info->layers; layer++) {
       Image* image = info->imageCount == 1 ? info->images[0] : info->images[layer];
@@ -2791,8 +2876,6 @@ static void lovrTextureUpload(void* arg) {
   if (!gpu_texture_upload(texture->gpu, &upload)) {
     atomic_store(&state.textureUploadError, lovrStrdup(gpu_get_error()));
   }
-
-  atomic_fetch_sub(&state.textureUploads, 1);
 
   for (uint32_t i = 0; i < info->imageCount; i++) {
     lovrRelease(info->images[i], lovrImageDestroy);
@@ -2897,10 +2980,10 @@ Texture* lovrTextureCreate(const TextureInfo* info) {
 
     lovrRetain(texture);
 
-    atomic_fetch_add(&state.textureUploads, 1);
-
-    if (!job_start(lovrTextureUpload, texture)) {
+    if (!job_start(lovrTextureUpload, texture, &state.textureUploads)) {
+      atomic_fetch_add(&state.textureUploads, 1);
       lovrTextureUpload(texture);
+      atomic_fetch_sub(&state.textureUploads, 1);
     }
 
     if (lovrImageGetLevelCount(info->images[0]) < mipmaps) {
@@ -3417,13 +3500,25 @@ void lovrTextureSetSampler(Texture* texture, Sampler* sampler) {
 Material* lovrTextureToMaterial(Texture* texture) {
   if (!checkTextureSession(texture)) return NULL;
   if (!texture->material) {
-    texture->material = lovrMaterialCreate(texture);
-    if (!texture->material) return NULL;
+    if (texture->info.layers > 1) {
+      Texture* view = lovrTextureCreateView(texture, &(TextureViewInfo) {
+        .type = TEXTURE_2D,
+        .layerCount = 1,
+        .levelCount = ~0u
+      });
+      if (!view) return NULL;
+      texture->material = lovrMaterialCreate(view);
+      lovrRelease(view, lovrTextureDestroy);
+    } else {
+      texture->material = lovrMaterialCreate(texture);
 
-    // Since the Material refcounts the Texture, this creates a cycle.  Release the texture to make
-    // sure this is a weak relationship (the automaterial does not keep the texture refcounted).
-    lovrRelease(texture, lovrTextureDestroy);
-    texture->material->textures[TEXTURE_COLOR] = NULL;
+      if (texture->material) {
+        // Since the Material refcounts the Texture, this creates a cycle.  Release the texture to make
+        // sure this is a weak relationship (the automaterial does not keep the texture refcounted).
+        lovrRelease(texture, lovrTextureDestroy);
+        texture->material->textures[TEXTURE_COLOR] = NULL;
+      }
+    }
   }
 
   return texture->material;
@@ -3625,7 +3720,7 @@ bool lovrGraphicsCompileShader(ShaderSource* stages, ShaderSource* outputs, uint
     return true;
   }
 
-  if (!glslang_program_link(program, 0)) {
+  if (!glslang_program_link(program, GLSLANG_MSG_VALIDATE_CROSS_STAGE_IO_BIT)) {
     lovrSetError("Could not link shader:\n%s", glslang_program_get_info_log(program));
     goto fail;
   }
@@ -3740,14 +3835,23 @@ static bool lovrShaderInit(Shader* shader) {
   }
 
   if (shader->info.type == SHADER_COMPUTE) {
-    gpu_compute_pipeline_info pipelineInfo = {
+    gpu_program_info program = {
       .shader = shader->gpu,
       .flags = shader->flags,
       .flagCount = shader->overrideCount
     };
 
-    shader->computePipeline = lovrCalloc(gpu_sizeof_pipeline());
-    lovrAssert(gpu_pipeline_init_compute(shader->computePipeline, &pipelineInfo), "Failed to create compute shader pipeline: %s", gpu_get_error());
+    shader->computePipeline = lovrMalloc(gpu_sizeof_pipeline());
+    if (!gpu_pipeline_init_compute(shader->computePipeline, &program, NULL)) {
+      lovrSetError("Failed to create compute shader pipeline: %s", gpu_get_error());
+      lovrFree(shader->computePipeline);
+      shader->computePipeline = NULL;
+      return false;
+    }
+
+    atomic_fetch_add(&state.pipelineCount, 1);
+  } else {
+    map_init(&shader->pipelines, 4);
   }
 
   return true;
@@ -3756,45 +3860,45 @@ static bool lovrShaderInit(Shader* shader) {
 ShaderSource lovrGraphicsGetDefaultShaderSource(DefaultShader type, ShaderStage stage) {
   const ShaderSource sources[][3] = {
     [SHADER_UNLIT] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_unlit_vert, sizeof(lovr_shader_unlit_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_unlit_frag, sizeof(lovr_shader_unlit_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_unlit_vert, sizeof(lovr_shader_unlit_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_unlit_frag, sizeof(lovr_shader_unlit_frag) }
     },
     [SHADER_NORMAL] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_unlit_vert, sizeof(lovr_shader_unlit_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_normal_frag, sizeof(lovr_shader_normal_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_unlit_vert, sizeof(lovr_shader_unlit_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_normal_frag, sizeof(lovr_shader_normal_frag) }
     },
     [SHADER_FONT] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_unlit_vert, sizeof(lovr_shader_unlit_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_font_frag, sizeof(lovr_shader_font_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_unlit_vert, sizeof(lovr_shader_unlit_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_font_frag, sizeof(lovr_shader_font_frag) }
     },
     [SHADER_CUBEMAP] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_cubemap_vert, sizeof(lovr_shader_cubemap_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_cubemap_frag, sizeof(lovr_shader_cubemap_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_cubemap_vert, sizeof(lovr_shader_cubemap_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_cubemap_frag, sizeof(lovr_shader_cubemap_frag) }
     },
     [SHADER_EQUIRECT] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_cubemap_vert, sizeof(lovr_shader_cubemap_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_equirect_frag, sizeof(lovr_shader_equirect_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_cubemap_vert, sizeof(lovr_shader_cubemap_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_equirect_frag, sizeof(lovr_shader_equirect_frag) }
     },
     [SHADER_FILL_2D] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_fill_vert, sizeof(lovr_shader_fill_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_unlit_frag, sizeof(lovr_shader_unlit_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_fill_vert, sizeof(lovr_shader_fill_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_unlit_frag, sizeof(lovr_shader_unlit_frag) }
     },
     [SHADER_FILL_ARRAY] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_fill_vert, sizeof(lovr_shader_fill_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_fill_array_frag, sizeof(lovr_shader_fill_array_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_fill_vert, sizeof(lovr_shader_fill_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_fill_array_frag, sizeof(lovr_shader_fill_array_frag) }
     },
     [SHADER_MASK] = {
-      [STAGE_VERTEX] = { STAGE_VERTEX, NULL, lovr_shader_mask_vert, sizeof(lovr_shader_mask_vert) },
-      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, NULL, lovr_shader_unlit_frag, sizeof(lovr_shader_unlit_frag) }
+      [STAGE_VERTEX] = { STAGE_VERTEX, lovr_shader_mask_vert, sizeof(lovr_shader_mask_vert) },
+      [STAGE_FRAGMENT] = { STAGE_FRAGMENT, lovr_shader_unlit_frag, sizeof(lovr_shader_unlit_frag) }
     },
     [SHADER_ANIMATOR] = {
-      [STAGE_COMPUTE] = { STAGE_COMPUTE, NULL, lovr_shader_animator_comp, sizeof(lovr_shader_animator_comp) }
+      [STAGE_COMPUTE] = { STAGE_COMPUTE, lovr_shader_animator_comp, sizeof(lovr_shader_animator_comp) }
     },
     [SHADER_BLENDER] = {
-      [STAGE_COMPUTE] = { STAGE_COMPUTE, NULL, lovr_shader_blender_comp, sizeof(lovr_shader_blender_comp) }
+      [STAGE_COMPUTE] = { STAGE_COMPUTE, lovr_shader_blender_comp, sizeof(lovr_shader_blender_comp) }
     },
     [SHADER_TALLY_MERGE] = {
-      [STAGE_COMPUTE] = { STAGE_COMPUTE, NULL, lovr_shader_tallymerge_comp, sizeof(lovr_shader_tallymerge_comp) }
+      [STAGE_COMPUTE] = { STAGE_COMPUTE, lovr_shader_tallymerge_comp, sizeof(lovr_shader_tallymerge_comp) }
     }
   };
 
@@ -3883,7 +3987,8 @@ Shader* lovrShaderCreate(const ShaderInfo* info) {
 
     spv[i].features = allocate(&thread.stack, spv[i].featureCount * sizeof(uint32_t));
     spv[i].specConstants = allocate(&thread.stack, spv[i].specConstantCount * sizeof(spv_spec_constant));
-    spv[i].attributes = allocate(&thread.stack, spv[i].attributeCount * sizeof(spv_attribute));
+    spv[i].inputs = allocate(&thread.stack, spv[i].inputCount * sizeof(spv_attribute));
+    spv[i].outputs = allocate(&thread.stack, spv[i].outputCount * sizeof(spv_attribute));
     spv[i].resources = allocate(&thread.stack, spv[i].resourceCount * sizeof(spv_resource));
     spv[i].fields = allocate(&thread.stack, spv[i].fieldCount * sizeof(spv_field));
     if (spv[i].fields) memset(spv[i].fields, 0, spv[i].fieldCount * sizeof(spv_field));
@@ -3924,13 +4029,26 @@ Shader* lovrShaderCreate(const ShaderInfo* info) {
   }
 
   // Vertex attributes
-  if (info->type == SHADER_GRAPHICS && spv[0].attributeCount > 0) {
-    shader->attributeCount = spv[0].attributeCount;
+  if (info->type == SHADER_GRAPHICS && spv[0].inputCount > 0) {
+    shader->attributeCount = spv[0].inputCount;
     shader->attributes = lovrMalloc(shader->attributeCount * sizeof(ShaderAttribute));
     for (uint32_t i = 0; i < shader->attributeCount; i++) {
-      shader->attributes[i].location = spv[0].attributes[i].location;
-      shader->attributes[i].hash = (uint32_t) hash64(spv[0].attributes[i].name, strlen(spv[0].attributes[i].name));
+      shader->attributes[i].location = *spv[0].inputs[i].location;
+      shader->attributes[i].hash = (uint32_t) hash64(spv[0].inputs[i].name, strlen(spv[0].inputs[i].name));
       shader->hasCustomAttributes |= shader->attributes[i].location < 10;
+    }
+  }
+
+  // Remap cross-stage variable locations
+  if (info->type == SHADER_GRAPHICS) {
+    for (uint32_t i = 0; i < spv[0].outputCount; i++) {
+      uint64_t hash = hash64(spv[0].outputs[i].name, strlen(spv[0].outputs[i].name));
+      for (uint32_t j = 0; j < spv[1].inputCount; j++) {
+        if (hash64(spv[1].inputs[j].name, strlen(spv[1].inputs[j].name)) == hash) {
+          *(uint32_t*) spv[1].inputs[j].location = *spv[0].outputs[i].location;
+          break;
+        }
+      }
     }
   }
 
@@ -3950,7 +4068,7 @@ Shader* lovrShaderCreate(const ShaderInfo* info) {
       // glslang outputs gl_DefaultUniformBlock, there's also the Constants macro which defines a DefaultUniformBlock UBO
       if (!strcmp(resource->name, "gl_DefaultUniformBlock") || !strcmp(resource->name, "DefaultUniformBlock")) {
         spv_field* block = resource->bufferFields;
-        shader->uniformSize = block->elementSize;
+        shader->uniformSize = ALIGN(block->elementSize, 16);
         shader->uniformCount = block->fieldCount;
         shader->uniforms = shader->fields + ((s == 1 ? spv[0].fieldCount : 0) + (block->fields - spv[s].fields));
         *set = uniformSet;
@@ -4347,21 +4465,6 @@ Shader* lovrShaderClone(Shader* parent, ShaderFlag* flags, uint32_t count) {
 
 void lovrShaderDestroy(void* ref) {
   Shader* shader = ref;
-  if (shader->computePipeline) {
-    gpu_pipeline_destroy(shader->computePipeline);
-    lovrFree(shader->computePipeline);
-  }
-  map_t* lookup = &shader->pipelineLookup;
-  if (lookup->hashes) {
-    for (uint32_t i = 0; i < lookup->size; i++) {
-      if (lookup->hashes[i] == MAP_NIL) continue;
-      gpu_pipeline* pipeline = (gpu_pipeline*) (uintptr_t) lookup->values[i];
-      // GPU handles retire after their last submission; CPU cache entries die with the specialization.
-      gpu_pipeline_destroy(pipeline);
-      lovrFree(pipeline);
-    }
-    map_free(lookup);
-  }
   if (shader->parent) {
     lovrRelease(shader->parent, lovrShaderDestroy);
   } else {
@@ -4372,6 +4475,18 @@ void lovrShaderDestroy(void* ref) {
     lovrFree(shader->names);
     lovrFree((char*) shader->info.label);
   }
+  if (shader->computePipeline) {
+    gpu_pipeline_destroy(shader->computePipeline);
+    lovrFree(shader->computePipeline);
+    atomic_fetch_sub(&state.pipelineCount, 1);
+  }
+  for (uint32_t i = 0; i < shader->pipelines.size; i++) {
+    if (shader->pipelines.hashes[i] != MAP_NIL) {
+      gpu_pipeline_destroy((gpu_pipeline*) &shader->pipelines.values[i]);
+      atomic_fetch_sub(&state.pipelineCount, 1);
+    }
+  }
+  map_free(&shader->pipelines);
   lovrFree(shader->flags);
   lovrFree(shader->flagLookup);
   lovrFree(shader);
@@ -4505,7 +4620,7 @@ static bool lovrMaterialAllocate(Material* material) {
   }
 
   material->block = block;
-  material->index = block->head;
+  material->index = (uint16_t) block->head;
   material->bundle = (gpu_bundle*) ((char*) block->bundles + block->head * gpu_sizeof_bundle());
   material->bundleTick = state.tick;
 
@@ -4517,11 +4632,12 @@ static bool lovrMaterialAllocate(Material* material) {
     .buffer.extent = MATERIAL_STRIDE
   };
 
-  material->pointer = NULL;
-  material->bufferTick = ~0u;
   if (block->bufferPointer) {
     material->pointer = (MaterialData*) ((char*) block->bufferPointer + material->index * MATERIAL_STRIDE);
     material->bufferTick = state.tick;
+  } else {
+    material->pointer = NULL;
+    material->bufferTick = 0;
   }
 
   block->head = block->nodes[block->head].next;
@@ -4541,7 +4657,7 @@ static void lovrMaterialRecycle(Material* material) {
   else block->nodes[block->tail].next = material->index;
   block->tail = material->index;
   material->block = NULL;
-  material->index = ~0u;
+  material->index = 0xffff;
   material->bundle = NULL;
   mtx_unlock(&state.lock);
 }
@@ -4596,7 +4712,7 @@ Material* lovrMaterialCreate(Texture* texture) {
   if (texture) {
     if (!lovrMaterialSetTexture(material, TEXTURE_COLOR, texture)) {
       lovrMaterialDestroy(material);
-      return false;
+      return NULL;
     }
   } else {
     if (!lovrMaterialAllocate(material)) {
@@ -4755,6 +4871,11 @@ float lovrMaterialGetAlphaCutoff(Material* material) {
 
 bool lovrMaterialSetAlphaCutoff(Material* material, float alphaCutoff) {
   if (!checkMaterialSession(material)) return false;
+  if (alphaCutoff > 0.f) {
+    material->flags |= MATERIAL_ALPHA_CUTOFF;
+  } else {
+    material->flags &= ~MATERIAL_ALPHA_CUTOFF;
+  }
   material->data.alphaCutoff = alphaCutoff;
   return lovrMaterialUpload(material, offsetof(MaterialData, alphaCutoff), sizeof(material->data.alphaCutoff));
 }
@@ -4777,7 +4898,7 @@ bool lovrMaterialSetTexture(Material* material, MaterialTexture type, Texture* t
   if (texture == material->textures[type]) return true;
 
   if (texture) {
-    lovrCheck(type == TEXTURE_COLOR || texture->info.type == TEXTURE_2D, "Material textures must be 2D");
+    lovrCheck(texture->info.type == TEXTURE_2D, "Material textures must be 2D");
     lovrCheck(texture->info.samples == 1, "Material textures can not be multisampled");
     lovrCheck(texture->info.usage & TEXTURE_SAMPLE, "Textures must be created with the 'sample' usage to use them in Materials");
   }
@@ -4807,10 +4928,22 @@ bool lovrMaterialSetTexture(Material* material, MaterialTexture type, Texture* t
   lovrRetain(texture);
   material->textures[type] = texture;
   material->bindings[type + 1].texture.object = (texture ? texture : state.defaultTexture)->sampleViewFloat;
+#ifdef LOVR_WEBGPU
+  // WebGPU can only write whole bindgroups
+  replace = true;
+#endif
   bundleInfo.bindings = replace ? material->bindings : &material->bindings[type + 1];
   bundleInfo.count = replace ? COUNTOF(material->bindings) : 1;
   gpu_bundle_write(&material->bundle, &bundleInfo, 1);
   lovrRelease(previous, lovrTextureDestroy);
+
+  if (type == TEXTURE_NORMAL) {
+    if (texture) {
+      material->flags |= MATERIAL_NORMAL_MAP;
+    } else {
+      material->flags &= ~MATERIAL_NORMAL_MAP;
+    }
+  }
 
   return true;
 }
@@ -4983,7 +5116,6 @@ static void rasterizeGlyph(void* arg) {
     dst += ctx->stride;
   }
 
-  atomic_fetch_sub(&state.glyphJobs, 1);
   lovrFree(ctx->src);
   lovrFree(ctx);
 }
@@ -5050,10 +5182,12 @@ static Glyph* lovrFontGetGlyph(Font* font, uint32_t codepoint, bool* resized) {
       return NULL;
     }
 
+    float range[2] = { font->info.spread / newWidth, font->info.spread / newHeight };
+
     Material* material = lovrMaterialCreate(atlas);
-    if (!material || !lovrMaterialSetSdfRange(material, font->info.spread / newWidth, font->info.spread / newHeight)) {
-      lovrRelease(material, lovrMaterialDestroy);
-      lovrRelease(atlas, lovrTextureDestroy);
+    if (!material || !lovrMaterialSetSdfRange(material, range[0], range[1])) {
+      if (material) lovrMaterialDestroy(material);
+      lovrTextureDestroy(atlas);
       mtx_unlock(&font->lock);
       return NULL;
     }
@@ -5163,9 +5297,10 @@ static Glyph* lovrFontGetGlyph(Font* font, uint32_t codepoint, bool* resized) {
   context->stride = rowStride;
   context->src = lovrMalloc(pixelWidth * pixelHeight * 4 * sizeof(float));
   context->dst = bufferView.pointer;
-  atomic_fetch_add(&state.glyphJobs, 1);
-  if (!job_start(rasterizeGlyph, context)) {
+  if (!job_start(rasterizeGlyph, context, &state.glyphJobs)) {
+    atomic_fetch_add(&state.glyphJobs, 1);
     rasterizeGlyph(context);
+    atomic_fetch_sub(&state.glyphJobs, 1);
   }
 
   return glyph;
@@ -5878,6 +6013,8 @@ Model* lovrModelCreate(const ModelInfo* info) {
       material->data.doubleSided = properties->doubleSided;
       if (!lovrMaterialUpload(material, 0, sizeof(MaterialData))) goto fail;
 
+      material->flags |= properties->alphaCutoff > 0.f ? MATERIAL_ALPHA_CUTOFF : 0;
+
       uint32_t textures[] = {
         [TEXTURE_COLOR] = properties->texture,
         [TEXTURE_GLOW] = properties->glowTexture,
@@ -5912,7 +6049,9 @@ Model* lovrModelCreate(const ModelInfo* info) {
           if (!model->textures[index]) goto fail;
         }
 
-        if (!lovrMaterialSetTexture(material, t, model->textures[index])) goto fail;
+        if (!lovrMaterialSetTexture(material, t, model->textures[index])) {
+          goto fail;
+        }
       }
     }
   }
@@ -5923,11 +6062,7 @@ Model* lovrModelCreate(const ModelInfo* info) {
       .format = (DataField[]) {
         { .length = meta->vertexCount, .stride = sizeof(ModelVertex), .fieldCount = 5 },
         { .name = "VertexPosition", .type = TYPE_F32x3, .offset = offsetof(ModelVertex, position) },
-#ifdef LOVR_WEBGPU
-        { .name = "VertexNormal", .type = TYPE_F32x3, .offset = offsetof(ModelVertex, normal) },
-#else
         { .name = "VertexNormal", .type = TYPE_SN10x3, .offset = offsetof(ModelVertex, normal) },
-#endif
         { .name = "VertexUV", .type = TYPE_F32x2, .offset = offsetof(ModelVertex, uv) },
         { .name = "VertexUV2", .type = TYPE_UN16x2, .offset = offsetof(ModelVertex, uv2) },
         { .name = "VertexColor", .type = TYPE_UN8x4, .offset = offsetof(ModelVertex, color) },
@@ -6106,6 +6241,15 @@ Model* lovrModelClone(Model* parent) {
 
 void lovrModelDestroy(void* ref) {
   Model* model = ref;
+  ModelMetadata* meta = &model->meta;
+  for (uint32_t i = 0; i < meta->materialCount; i++) {
+    lovrRelease(model->materials[i], lovrMaterialDestroy);
+  }
+  for (uint32_t i = 0; i < meta->imageCount; i++) {
+    lovrRelease(model->textures[i], lovrTextureDestroy);
+  }
+  lovrFree(model->materials);
+  lovrFree(model->textures);
   if (model->parent) {
     lovrRelease(model->parent, lovrModelDestroy);
     lovrRelease(model->vertexBuffer, lovrBufferDestroy);
@@ -6117,15 +6261,6 @@ void lovrModelDestroy(void* ref) {
     lovrFree(model);
     return;
   }
-  ModelMetadata* meta = &model->meta;
-  for (uint32_t i = 0; i < meta->materialCount; i++) {
-    lovrRelease(model->materials[i], lovrMaterialDestroy);
-  }
-  for (uint32_t i = 0; i < meta->imageCount; i++) {
-    lovrRelease(model->textures[i], lovrTextureDestroy);
-  }
-  lovrFree(model->materials);
-  lovrFree(model->textures);
   if (model->meshes) {
     for (uint32_t i = 0; i < meta->meshCount; i++) {
       lovrRelease(model->meshes[i], lovrMeshDestroy);
@@ -6423,7 +6558,7 @@ static bool lovrModelAnimateVertices(Model* model) {
   bool blend = !!model->blendShapeWeights;
   bool skin = meta->skinCount > 0;
 
-  if ((!blend && !skin) || (!model->transformsDirty && !model->blendShapesDirty) || model->lastVertexAnimation == state.tick || !model->vertexBuffer) {
+  if ((!blend && !skin) || (!model->transformsDirty && !model->blendShapesDirty) || model->lastVertexAnimation == state.tick || !model->vertexBuffer || !model->rawVertexBuffer) {
     return true;
   }
 
@@ -6542,7 +6677,7 @@ static bool lovrModelAnimateVertices(Model* model) {
 
       if (skin != prevSkin) {
         uint32_t align = state.limits.uniformBufferAlign;
-        BufferView view = getBuffer(GPU_BUFFER_STREAM, skin->jointCount * 16 * sizeof(float), align);
+        BufferView view = getBuffer(GPU_BUFFER_STREAM, 256 * 16 * sizeof(float), align);
         if (!view.buffer) return mtx_unlock(&state.lock), false;
         bindings[3].buffer = (gpu_buffer_binding) { view.buffer, view.offset, view.extent };
 
@@ -7338,9 +7473,9 @@ void lovrPassDestroy(void* ref) {
   }
   lovrRelease(pass->tally.buffer, lovrBufferDestroy);
   if (pass->tally.gpu) {
+    lovrRelease(pass->tally.tempBuffer, lovrBufferDestroy);
     gpu_tally_destroy(pass->tally.gpu);
     lovrFree(pass->tally.gpu);
-    lovrRelease(pass->tally.tempBuffer, lovrBufferDestroy);
   }
   destroyBuffers(&pass->buffers);
   lovrFree(pass->allocator.memory);
@@ -7374,6 +7509,8 @@ void lovrPassReset(Pass* pass) {
   pass->transformIndex = 0;
   mat4_identity(pass->transform);
 
+  Canvas* canvas = &pass->canvas;
+
   pass->pipelineIndex = 0;
   memset(pass->pipeline, 0, sizeof(Pipeline));
   pass->pipeline->mode = DRAW_TRIANGLES;
@@ -7383,7 +7520,7 @@ void lovrPassReset(Pass* pass) {
   pass->pipeline->color[2] = 1.f;
   pass->pipeline->color[3] = 1.f;
   pass->pipeline->info.depth.test = GPU_COMPARE_GEQUAL;
-  pass->pipeline->info.depth.write = true;
+  pass->pipeline->info.depth.write = canvas->readonlyDepth ? false : true;
   pass->pipeline->info.stencil.testMask = 0xff;
   pass->pipeline->info.stencil.writeMask = 0xff;
 
@@ -7391,8 +7528,6 @@ void lovrPassReset(Pass* pass) {
     lovrPassSetBlendMode(pass, i, BLEND_ALPHA, BLEND_ALPHA_MULTIPLY);
     pass->pipeline->info.color[i].mask = 0xf;
   }
-
-  Canvas* canvas = &pass->canvas;
 
   for (uint32_t i = 0; i < 4 && canvas->color[i].texture; i++) {
     pass->pipeline->info.color[i].format = (gpu_texture_format) canvas->color[i].texture->info.format;
@@ -7531,7 +7666,7 @@ bool lovrPassSetCanvas(Pass* pass, Canvas* canvas) {
       TextureInfo* resolve = &depth->resolve->info;
       lovrCheck(state.features.depthResolve, "This GPU does not support resolving depth textures");
       lovrCheck(resolve->format == info->format, "Depth resolve texture format does not match main depth texture format");
-      lovrCheck(resolve->usage & TEXTURE_RENDER, "Depth resolve texture format does not match main depth texture format");
+      lovrCheck(resolve->usage & TEXTURE_RENDER, "Texture must be created with the 'render' usage to render to it");
       lovrCheck(resolve->width == texture->width, "Canvas texture sizes must match");
       lovrCheck(resolve->height == texture->height, "Canvas texture sizes must match");
       lovrCheck(resolve->layers == texture->layers, "Canvas texture layer counts match");
@@ -7560,6 +7695,8 @@ bool lovrPassSetCanvas(Pass* pass, Canvas* canvas) {
   }
 
   uint32_t views = canvas->stereo ? 2 : texture->layers;
+  lovrCheck(!canvas->foveation || canvas->foveation->info.usage & TEXTURE_FOVEATION, "Foveation texture must have 'foveation' usage");
+  lovrCheck(!canvas->stereoFoveation || canvas->stereoFoveation->info.usage & TEXTURE_FOVEATION, "Foveation texture must have 'foveation' usage");
 
   // Create temporary textures, trying to reuse existing ones when possible
 
@@ -7610,6 +7747,7 @@ bool lovrPassSetCanvas(Pass* pass, Canvas* canvas) {
     const TextureInfo* other = pass->canvas.depth.texture ? &pass->canvas.depth.texture->info : NULL;
 
     lovrCheck(target->depth.load != GPU_LOAD_OP_KEEP, "When clear is set to false, canvas texture sample count must match the sample count of the pass");
+    lovrCheck(!canvas->readonlyDepth, "Unable to use a temporary depth texture with readonly depth");
 
     if (compatible && ((other && other->samples == 1 && other->format == format) || pass->canvas.depthFormat == format)) {
       tempDepthTexture = target->depth.texture;
@@ -7698,17 +7836,20 @@ bool lovrPassSetCanvas(Pass* pass, Canvas* canvas) {
     if (tempDepthTexture) {
       target->depth.texture = tempDepthTexture;
       target->depth.resolve = canvas->depth.texture ? canvas->depth.texture->renderView : NULL;
-      target->depth.save = GPU_SAVE_OP_DISCARD;
+      target->depth.save = target->depth.stencilSave = GPU_SAVE_OP_DISCARD;
+      target->depth.readonly = false;
       pass->tempDepth = true;
     } else {
       target->depth.texture = canvas->depth.texture->renderView;
       target->depth.resolve = canvas->depth.resolve ? canvas->depth.resolve->renderView : NULL;
       target->depth.save = canvas->depth.resolve ? GPU_SAVE_OP_DISCARD : GPU_SAVE_OP_KEEP;
       target->depth.stencilSave = target->depth.save;
+      target->depth.readonly = canvas->readonlyDepth;
     }
   } else {
     target->depth.texture = NULL;
     target->depth.resolve = NULL;
+    target->depth.readonly = false;
   }
 
   target->foveation = canvas->foveation ? canvas->foveation->gpu : NULL;
@@ -7734,6 +7875,7 @@ void lovrPassGetClear(Pass* pass, LoadAction loads[4], float clears[4][4], LoadA
 
 bool lovrPassSetClear(Pass* pass, LoadAction loads[4], float clears[4][4], LoadAction depthLoad, float depthClear) {
   lovrAssert(!pass->sessionDead, "Pass belongs to an invalidated headset session");
+  lovrCheck(depthLoad != LOAD_KEEP || !pass->tempDepth, "Can not set depth clear to false unless canvas texture sample count matches pass sample count (try setting pass sample count to 1)");
   gpu_canvas* target = &pass->target;
   for (uint32_t i = 0; i < 4 && pass->canvas.color[i].texture; i++) {
     lovrCheck(loads[i] != LOAD_KEEP || !pass->tempColor[i], "Can not set clear to false unless canvas texture sample count matches pass sample count (try setting pass sample count to 1)");
@@ -7750,7 +7892,6 @@ bool lovrPassSetClear(Pass* pass, LoadAction loads[4], float clears[4][4], LoadA
   target->depth.load = (gpu_load_op) depthLoad;
   target->depth.stencilLoad = (gpu_load_op) depthLoad;
   target->depth.clear = depthLoad == LOAD_CLEAR ? depthClear : 0.f;
-  lovrCheck(depthLoad != LOAD_KEEP || !pass->tempDepth, "Can not set depth clear to false unless canvas texture sample count matches pass sample count (try setting pass sample count to 1)");
   return true;
 }
 
@@ -8028,10 +8169,12 @@ void lovrPassSetDepthTest(Pass* pass, CompareMode test) {
   pass->pipeline->info.depth.test = (gpu_compare_mode) test;
 }
 
-void lovrPassSetDepthWrite(Pass* pass, bool write) {
-  if (pass->sessionDead) { lovrSetError("Pass belongs to an invalidated headset session"); return; }
+bool lovrPassSetDepthWrite(Pass* pass, bool write) {
+  lovrAssert(!pass->sessionDead, "Pass belongs to an invalidated headset session");
+  lovrCheck(!pass->canvas.readonlyDepth || !write, "Readonly depth requires depth write to be false");
   pass->pipeline->dirty |= pass->pipeline->info.depth.write != write;
   pass->pipeline->info.depth.write = write;
+  return true;
 }
 
 void lovrPassSetDepthOffset(Pass* pass, float offset, float sloped) {
@@ -8209,9 +8352,6 @@ void lovrPassSetShader(Pass* pass, Shader* shader) {
       pass->pipeline->lastVertexBuffer = NULL;
     }
 
-    pass->pipeline->info.shader = shader->gpu;
-    pass->pipeline->info.flags = shader->flags;
-    pass->pipeline->info.flagCount = shader->overrideCount;
     lovrRetain(shader);
   }
 
@@ -8254,6 +8394,8 @@ bool lovrPassSetStencilWrite(Pass* pass, StencilAction actions[3], uint8_t value
   if (hasReplace && pass->pipeline->info.stencil.test != GPU_COMPARE_NONE) {
     lovrCheck(value == pass->pipeline->info.stencil.value, "When stencil write is 'replace' and stencil test is active, their values must match");
   }
+  bool readonly = actions[0] == STENCIL_KEEP && actions[1] == STENCIL_KEEP && actions[2] == STENCIL_KEEP;
+  lovrCheck(!pass->canvas.readonlyDepth || readonly, "Readonly depth requires stencil write to be false");
   pass->pipeline->info.stencil.failOp = (gpu_stencil_op) actions[0];
   pass->pipeline->info.stencil.depthFailOp = (gpu_stencil_op) actions[1];
   pass->pipeline->info.stencil.passOp = (gpu_stencil_op) actions[2];
@@ -8381,6 +8523,14 @@ bool lovrPassSendTexture(Pass* pass, const char* name, size_t length, Texture** 
         lovrCheck(textures[i]->sampleViewFloat, "Trying to send an integer texture to a floating point sampler");
       }
     }
+
+    if (textures[i]->info.usage & TEXTURE_RENDER) {
+      for (uint32_t j = 0; j < COUNTOF(pass->canvas.color) && pass->canvas.color[j].texture; j++) {
+        lovrCheck(pass->canvas.color[j].texture != textures[i], "Trying to send a texture to a shader while rendering to it");
+      }
+
+      lovrCheck(pass->canvas.readonlyDepth || pass->canvas.depth.texture != textures[i], "Trying to send a depth texture to a shader while rendering to it, but the depth texture wasn't marked readonly in Pass:setCanvas");
+    }
   }
 
   if (resource->arraySize > 0) {
@@ -8478,13 +8628,6 @@ static void lovrPassResolvePipeline(Pass* pass, DrawInfo* info, Draw* draw, Draw
 
   if (pipeline->info.drawMode != (gpu_draw_mode) info->mode) {
     pipeline->info.drawMode = (gpu_draw_mode) info->mode;
-    pipeline->dirty = true;
-  }
-
-  if (!pipeline->shader && pipeline->info.shader != shader->gpu) {
-    pipeline->info.shader = shader->gpu;
-    pipeline->info.flags = NULL;
-    pipeline->info.flagCount = 0;
     pipeline->dirty = true;
   }
 
@@ -8864,17 +9007,18 @@ bool lovrPassPlane(Pass* pass, float* transform, DrawStyle style, uint32_t cols,
   return true;
 }
 
-bool lovrPassRoundrect(Pass* pass, float* transform, float r, uint32_t segments) {
+bool lovrPassRoundrect(Pass* pass, float* transform, float radius[4], uint32_t segments) {
   lovrAssert(!pass->sessionDead, "Pass belongs to an invalidated headset session");
   bool thicc = vec3_length(transform + 8) > 0.f;
   float w = vec3_length(transform + 0);
   float h = vec3_length(transform + 4);
-  r = MIN(MIN(r, w / 2.f), h / 2.f);
-  float rx = MIN(r / w, .5f);
-  float ry = MIN(r / h, .5f);
+  float rmax = MIN(w, h) / 2.f;
+  float r[4] = { CLAMP(radius[0], 0.f, rmax), CLAMP(radius[1], 0.f, rmax), CLAMP(radius[2], 0.f, rmax), CLAMP(radius[3], 0.f, rmax) };
+  float rx[4] = { r[0] / w, r[1] / w, r[2] / w, r[3] / w };
+  float ry[4] = { r[0] / h, r[1] / h, r[2] / h, r[3] / h };
   uint32_t n = segments + 1;
 
-  if (!thicc && (r <= 0.f || w == 0.f || h == 0.f)) {
+  if (!thicc && r[0] + r[1] + r[2] + r[3] <= 0.f) {
     return lovrPassPlane(pass, transform, STYLE_FILL, 1, 1);
   }
 
@@ -8911,8 +9055,8 @@ bool lovrPassRoundrect(Pass* pass, float* transform, float r, uint32_t segments)
 
   float angle = 0.f;
   float step = (float) M_PI / 2.f / segments;
-  float x = .5f - rx;
-  float y = .5f - ry;
+  float x[4] = { .5f - rx[0], .5f - rx[1], .5f - rx[2], .5f - rx[3] };
+  float y[4] = { .5f - ry[0], .5f - ry[1], .5f - ry[2], .5f - ry[3] };
   float z = .5f;
   float nz = 1.f;
 
@@ -8922,26 +9066,26 @@ bool lovrPassRoundrect(Pass* pass, float* transform, float r, uint32_t segments)
       float c = cosf(angle);
       float s = sinf(angle);
 
-      vertices[n * 0 + i] = (ShapeVertex) { {  x + c * rx,  y + s * ry, z }, { 0.f, 0.f, nz }, { .5f + x + c * rx, .5f - y - s * ry } };
-      vertices[n * 1 + i] = (ShapeVertex) { { -x - s * rx,  y + c * ry, z }, { 0.f, 0.f, nz }, { .5f - x - s * rx, .5f - y - c * ry } };
-      vertices[n * 2 + i] = (ShapeVertex) { { -x - c * rx, -y - s * ry, z }, { 0.f, 0.f, nz }, { .5f - x - c * rx, .5f + y + s * ry } };
-      vertices[n * 3 + i] = (ShapeVertex) { {  x + s * rx, -y - c * ry, z }, { 0.f, 0.f, nz }, { .5f + x + s * rx, .5f + y + c * ry } };
+      vertices[n * 0 + i] = (ShapeVertex) { {  x[1] + c * rx[1],  y[1] + s * ry[1], z }, { 0.f, 0.f, nz }, { .5f + x[1] + c * rx[1], .5f - y[1] - s * ry[1] } };
+      vertices[n * 1 + i] = (ShapeVertex) { { -x[0] - s * rx[0],  y[0] + c * ry[0], z }, { 0.f, 0.f, nz }, { .5f - x[0] - s * rx[0], .5f - y[0] - c * ry[0] } };
+      vertices[n * 2 + i] = (ShapeVertex) { { -x[3] - c * rx[3], -y[3] - s * ry[3], z }, { 0.f, 0.f, nz }, { .5f - x[3] - c * rx[3], .5f + y[3] + s * ry[3] } };
+      vertices[n * 3 + i] = (ShapeVertex) { {  x[2] + s * rx[2], -y[2] - c * ry[2], z }, { 0.f, 0.f, nz }, { .5f + x[2] + s * rx[2], .5f + y[2] + c * ry[2] } };
 
       if (thicc) {
-        vertices[n * 8  + i] = (ShapeVertex) { {  x + c * rx,  y + s * ry, z }, { c, s, 0.f }, { .5f + x + c * rx, .5f - y - s * ry } };
-        vertices[n * 9  + i] = (ShapeVertex) { { -x - s * rx,  y + c * ry, z }, { c, s, 0.f }, { .5f - x - s * rx, .5f - y - c * ry } };
-        vertices[n * 10 + i] = (ShapeVertex) { { -x - c * rx, -y - s * ry, z }, { c, s, 0.f }, { .5f - x - c * rx, .5f + y + s * ry } };
-        vertices[n * 11 + i] = (ShapeVertex) { {  x + s * rx, -y - c * ry, z }, { c, s, 0.f }, { .5f + x + s * rx, .5f + y + c * ry } };
+        vertices[n * 8  + i] = (ShapeVertex) { {  x[1] + c * rx[1],  y[1] + s * ry[1], z }, {  c,  s, 0.f }, { .5f + x[1] + c * rx[1], .5f - y[1] - s * ry[1] } };
+        vertices[n * 9  + i] = (ShapeVertex) { { -x[0] - s * rx[0],  y[0] + c * ry[0], z }, { -s,  c, 0.f }, { .5f - x[0] - s * rx[0], .5f - y[0] - c * ry[0] } };
+        vertices[n * 10 + i] = (ShapeVertex) { { -x[3] - c * rx[3], -y[3] - s * ry[3], z }, { -c, -s, 0.f }, { .5f - x[3] - c * rx[3], .5f + y[3] + s * ry[3] } };
+        vertices[n * 11 + i] = (ShapeVertex) { {  x[2] + s * rx[2], -y[2] - c * ry[2], z }, {  s, -c, 0.f }, { .5f + x[2] + s * rx[2], .5f + y[2] + c * ry[2] } };
       }
     }
 
     vertices += 4 * n;
 
     // 4 extra corner vertices per-side, used for the triangle fans and 9-slice quads
-    *corner++ = (ShapeVertex) { {  x,  y, z }, { 0.f, 0.f, nz }, { .5f + x, .5f - y } };
-    *corner++ = (ShapeVertex) { { -x,  y, z }, { 0.f, 0.f, nz }, { .5f - x, .5f - y } };
-    *corner++ = (ShapeVertex) { { -x, -y, z }, { 0.f, 0.f, nz }, { .5f - x, .5f + y } };
-    *corner++ = (ShapeVertex) { {  x, -y, z }, { 0.f, 0.f, nz }, { .5f + x, .5f + y } };
+    *corner++ = (ShapeVertex) { {  x[1],  y[1], z }, { 0.f, 0.f, nz }, { .5f + x[1], .5f - y[1] } };
+    *corner++ = (ShapeVertex) { { -x[0],  y[0], z }, { 0.f, 0.f, nz }, { .5f - x[0], .5f - y[0] } };
+    *corner++ = (ShapeVertex) { { -x[3], -y[3], z }, { 0.f, 0.f, nz }, { .5f - x[3], .5f + y[3] } };
+    *corner++ = (ShapeVertex) { {  x[2], -y[2], z }, { 0.f, 0.f, nz }, { .5f + x[2], .5f + y[2] } };
   }
 
   uint32_t m = segments;
@@ -9614,6 +9758,11 @@ bool lovrPassText(Pass* pass, ColoredString* strings, uint32_t count, float* tra
     return false;
   }
 
+  if (glyphCount == 0) {
+    stackPop(&thread.stack, stack);
+    return true;
+  }
+
   mat4_scale(transform, scale, scale, scale);
   float offset = -ascent + valign / 2.f * (leading * lineCount);
   mat4_translate(transform, 0.f, flip ? -offset : offset, 0.f);
@@ -9652,36 +9801,86 @@ bool lovrPassText(Pass* pass, ColoredString* strings, uint32_t count, float* tra
 
 bool lovrPassSkybox(Pass* pass, Texture* texture) {
   lovrAssert(!pass->sessionDead, "Pass belongs to an invalidated headset session");
-  Material* material = NULL;
+  if (texture && texture->info.type == TEXTURE_CUBE) {
+    Shader* shader = pass->pipeline->shader;
 
-  if (texture && (material = lovrTextureToMaterial(texture)) == NULL) {
-    return false;
+    if (!shader) {
+      Shader* builtin = lovrGraphicsGetDefaultShader(SHADER_CUBEMAP);
+      if (!builtin) return false;
+      lovrPassSetShader(pass, builtin);
+    }
+
+    if (!lovrPassSendTexture(pass, "SkyboxTexture", strlen("SkyboxTexture"), &texture, 1)) {
+      lovrPassSetShader(pass, shader);
+      return false;
+    }
+
+    bool success = lovrPassDraw(pass, &(DrawInfo) {
+      .mode = DRAW_TRIANGLES,
+      .vertex.format = VERTEX_EMPTY,
+      .count = 6
+    });
+
+    if (!shader) lovrPassSetShader(pass, NULL);
+
+    return success;
+  } else {
+    Material* material = NULL;
+
+    if (texture && (material = lovrTextureToMaterial(texture)) == NULL) {
+      return false;
+    }
+
+    return lovrPassDraw(pass, &(DrawInfo) {
+      .mode = DRAW_TRIANGLES,
+      .shader = SHADER_EQUIRECT,
+      .material = material,
+      .vertex.format = VERTEX_EMPTY,
+      .count = 6
+    });
   }
-
-  return lovrPassDraw(pass, &(DrawInfo) {
-    .mode = DRAW_TRIANGLES,
-    .shader = !texture || texture->info.type == TEXTURE_2D ? SHADER_EQUIRECT : SHADER_CUBEMAP,
-    .material = material,
-    .vertex.format = VERTEX_EMPTY,
-    .count = 6
-  });
 }
 
 bool lovrPassFill(Pass* pass, Texture* texture) {
   lovrAssert(!pass->sessionDead, "Pass belongs to an invalidated headset session");
-  Material* material = NULL;
+  if (texture && texture->info.type == TEXTURE_ARRAY) {
+    Shader* shader = pass->pipeline->shader;
 
-  if (texture && (material = lovrTextureToMaterial(texture)) == NULL) {
-    return false;
+    if (!shader) {
+      Shader* builtin = lovrGraphicsGetDefaultShader(SHADER_FILL_ARRAY);
+      if (!builtin) return false;
+      lovrPassSetShader(pass, builtin);
+    }
+
+    if (!lovrPassSendTexture(pass, "ArrayTexture", strlen("ArrayTexture"), &texture, 1)) {
+      lovrPassSetShader(pass, shader);
+      return false;
+    }
+
+    bool success = lovrPassDraw(pass, &(DrawInfo) {
+      .mode = DRAW_TRIANGLES,
+      .vertex.format = VERTEX_EMPTY,
+      .count = 3
+    });
+
+    if (!shader) lovrPassSetShader(pass, NULL);
+
+    return success;
+  } else {
+    Material* material = NULL;
+
+    if (texture && (material = lovrTextureToMaterial(texture)) == NULL) {
+      return false;
+    }
+
+    return lovrPassDraw(pass, &(DrawInfo) {
+      .mode = DRAW_TRIANGLES,
+      .shader = SHADER_FILL_2D,
+      .material = material,
+      .vertex.format = VERTEX_EMPTY,
+      .count = 3
+    });
   }
-
-  return lovrPassDraw(pass, &(DrawInfo) {
-    .mode = DRAW_TRIANGLES,
-    .shader = texture && texture->info.type == TEXTURE_ARRAY ? SHADER_FILL_ARRAY : SHADER_FILL_2D,
-    .material = material,
-    .vertex.format = VERTEX_EMPTY,
-    .count = 3
-  });
 }
 
 bool lovrPassMonkey(Pass* pass, float* transform) {

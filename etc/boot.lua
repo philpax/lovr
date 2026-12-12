@@ -3,7 +3,7 @@ lovr = require 'lovr'
 local lovr = lovr
 
 local conf = {
-  version = '0.19.0',
+  version = '0.19.1',
   identity = 'default',
   saveprecedence = true,
   modules = {
@@ -44,15 +44,15 @@ local conf = {
     connect = true,
     start = true,
     debug = false,
-    seated = false,
-    mask = true,
     stencil = false,
     antialias = true,
     hdr = false,
     supersample = false,
-    dynamicresolution = true,
+    dynamicresolution = false,
+    compressedfoveation = false,
     submitdepth = true,
     overlay = false,
+    origin = 'floor',
     controllerskeleton = 'controller',
     extensions = nil
   },
@@ -207,7 +207,7 @@ function lovr.run()
     if lovr.event then
       for name, a, b, c, d in lovr.event.poll() do
         if name == 'restart' then return 'restart', lovr.restart and lovr.restart()
-        elseif name == 'quit' and (not lovr.quit or not lovr.quit(a)) then return a or 0
+        elseif name == 'quit' and (not lovr.quit or not lovr.quit(a, b)) then return a or 0
         elseif name ~= 'quit' and lovr.handlers[name] then lovr.handlers[name](a, b, c, d) end
       end
     end
@@ -257,6 +257,7 @@ function lovr.mirror(pass)
 end
 
 local mouseX, mouseY, handX, handY, distance, pitch, yaw = nil, nil, 0, 0, .5, nil, nil
+local inverseProjection
 
 function lovr.simulate(dt)
   if not lovr.math then return end
@@ -319,7 +320,8 @@ function lovr.simulate(dt)
 
   local left, right, up, down = lovr.headset.getViewAngles(1)
   local near, far = lovr.headset.getClipDistance()
-  local inverseProjection = mat4():fov(left, right, up, down, near, far):invert()
+  inverseProjection = inverseProjection or lovr.math.newMat4()
+  inverseProjection:fov(left, right, up, down, near, far):invert()
 
   local width, height = lovr.system.getWindowDimensions()
   local coordinate = vector(handX / width * 2 - 1, handY / height * 2 - 1, 1, 1)

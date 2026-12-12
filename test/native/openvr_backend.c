@@ -279,7 +279,7 @@ static void begin(void) {
   memset(&state, 0, sizeof(state));
   failWait = failDestroy = failProperty = false;
   waits = destroys = shutdowns = hides = 0;
-  HeadsetConfig config = { .overlay = true, .supersample = 1.f };
+  HeadsetConfig config = { .overlay = true, .origin = ORIGIN_FLOOR, .supersample = 1.f };
   if (!init(&config) || !connect() || !start()) abort();
 }
 static Layer* wrapper(void) {
@@ -530,7 +530,7 @@ static void OPENVR_FNTABLE_CALLTYPE recenterHead(ETrackingUniverseOrigin origin,
 static bool recenterInvalidatesSnapshots(void) {
   for (unsigned seated = 0; seated < 2; seated++) {
     begin();
-    state.config.seated = seated;
+    state.config.origin = seated ? ORIGIN_LOCAL : ORIGIN_FLOOR;
     struct VR_IVRSystem_FnTable system = { .GetDeviceToAbsoluteTrackingPose = recenterHead,
       .GetRawZeroPoseToStandingAbsoluteTrackingPose = recenterZero };
     struct VR_IVRChaperone_FnTable chaperone = { .GetCalibrationState = recenterCalibration };

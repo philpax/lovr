@@ -1,7 +1,6 @@
 #include "api.h"
 #include "graphics/graphics.h"
 #include "graphics/graphics_session.h"
-#include "data/blob.h"
 #include "data/image.h"
 #include "math/math.h"
 #include "core/maf.h"
@@ -126,9 +125,17 @@ int l_lovrPassSetCanvas(lua_State* L) {
         lua_getfield(L, -1, "resolve");
         canvas.depth.resolve = lua_isnil(L, -1) ? NULL : luax_checktype(L, -1, Texture);
         lua_pop(L, 1);
+
+        lua_getfield(L, -1, "readonly");
+        canvas.readonlyDepth = lua_toboolean(L, -1);
+        lua_pop(L, 1);
         break;
       default: return luaL_error(L, "Expected Texture, TextureFormat, boolean, table, or nil for canvas depth buffer");
     }
+    lua_pop(L, 1);
+
+    lua_getfield(L, 2, "foveation");
+    canvas.foveation = luax_totype(L, -1, Texture);
     lua_pop(L, 1);
 
     lua_getfield(L, 2, "samples");
@@ -615,7 +622,7 @@ static int l_lovrPassSetDepthWrite(lua_State* L) {
   Pass* pass = luax_checktype(L, 1, Pass);
   if (!lovrPassIsValid(pass)) return luaL_error(L, "Pass belongs to an invalidated headset session");
   bool write = lua_toboolean(L, 2);
-  lovrPassSetDepthWrite(pass, write);
+  luax_assert(L, lovrPassSetDepthWrite(pass, write));
   return 0;
 }
 
@@ -843,13 +850,13 @@ static int l_lovrPassSend(lua_State* L) {
       Texture** textures = lovrMalloc(count * sizeof(Texture*));
 
       for (size_t i = 0; i < count; i++) {
-        lua_rawgeti(L, 3, i + 1);
+        lua_rawgeti(L, 3, (int) i + 1);
         textures[i] = luax_totype(L, -1, Texture);
         lovrCheck(textures[i], "Expected table of textures");
         lua_pop(L, 1);
       }
 
-      bool success = lovrPassSendTexture(pass, name, length, textures, count);
+      bool success = lovrPassSendTexture(pass, name, length, textures, (int) count);
       lovrFree(textures);
       luax_assert(L, success);
       return 0;
@@ -1037,7 +1044,17 @@ static int l_lovrPassRoundrect(lua_State* L) {
   if (!lovrPassIsValid(pass)) return luaL_error(L, "Pass belongs to an invalidated headset session");
   float transform[16];
   int index = luax_readmat4(L, 2, transform, 3);
-  float radius = luax_optfloat(L, index++, 0.f);
+  float radius[4];
+  if (lua_istable(L, index)) {
+    for (int i = 0; i < 4; i++) {
+      lua_rawgeti(L, index, i + 1);
+      radius[i] = luax_optfloat(L, -1, 0.f);
+      lua_pop(L, 1);
+    }
+    index++;
+  } else {
+    radius[0] = radius[1] = radius[2] = radius[3] = luax_optfloat(L, index++, 0.f);
+  }
   uint32_t segments = luax_optu32(L, index++, 8);
   luax_assert(L, lovrPassRoundrect(pass, transform, radius, segments));
   return 0;

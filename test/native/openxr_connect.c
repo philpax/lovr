@@ -190,7 +190,7 @@ static XrResult XRAPI_CALL mockSyncActions(XrSession session, const XrActionsSyn
 }
 static XrResult XRAPI_CALL mockLocateViews(XrSession session, const XrViewLocateInfo* info,
     XrViewState* viewState, uint32_t capacity, uint32_t* count, XrView* views) {
-  if (session != state.session || info->space != state.referenceSpace || !capacity) abort();
+  if (session != state.session || info->space != state.origin || !capacity) abort();
   recenter.views++;
   *count = 1;
   viewState->viewStateFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
@@ -473,11 +473,8 @@ static bool recenterFixture(void) {
   state.session = (XrSession) (uintptr_t) 1;
   state.sessionState = XR_SESSION_STATE_FOCUSED;
   state.spaces[DEVICE_HEAD] = (XrSpace) (uintptr_t) 2;
-  // Rendering and reset use distinct identity STAGE handles.
-  state.recenterSpace = (XrSpace) (uintptr_t) 3;
-  state.referenceSpace = (XrSpace) (uintptr_t) 4;
-  state.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-  state.handSpaces[SIDE_LEFT][HAND_GRIP] = (XrSpace) (uintptr_t) 5;
+  state.origins[ORIGIN_BOUNDS] = state.origin = (XrSpace) (uintptr_t) 3;
+  state.originType = ORIGIN_BOUNDS;
   state.frameState.predictedDisplayTime = 100;
   state.viewCount = 1;
   recenter.flags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
@@ -527,11 +524,10 @@ static XrResult XRAPI_CALL mockPollEvent(XrInstance instance, XrEventDataBuffer*
 static bool stageStartFixture(void) {
   CHECK(recenterFixture());
   state.session = XR_NULL_HANDLE;
-  state.referenceSpace = state.recenterSpace = XR_NULL_HANDLE;
-  state.referenceSpaceType = 0;
+  state.origins[ORIGIN_BOUNDS] = state.origin = XR_NULL_HANDLE;
+  state.originType = ORIGIN_LOCAL;
   state.monadoStage = false;
   memset(state.spaces, 0, sizeof(state.spaces));
-  memset(state.handSpaces, 0, sizeof(state.handSpaces));
   CHECK(lovrHeadsetSetRuntimePaths("/runtime/active.json", "/runtime/libmonado.so"));
   CHECK(lovrHeadsetSetMonadoStageUnmapped(true));
   state.connected = true;
@@ -574,19 +570,19 @@ static bool recenterStatus(void) {
   state.sessionState = XR_SESSION_STATE_IDLE;
   CHECK(openxrHeadsetGetRecenterStatus() == HEADSET_RECENTER_UNAVAILABLE);
   state.sessionState = XR_SESSION_STATE_FOCUSED;
-  XrSpace stage = state.recenterSpace;
-  state.recenterSpace = XR_NULL_HANDLE;
+  XrSpace stage = state.origins[ORIGIN_BOUNDS];
+  state.origins[ORIGIN_BOUNDS] = XR_NULL_HANDLE;
   CHECK(openxrHeadsetGetRecenterStatus() == HEADSET_RECENTER_UNAVAILABLE);
-  state.recenterSpace = stage;
-  state.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT;
+  state.origins[ORIGIN_BOUNDS] = stage;
+  state.originType = ORIGIN_FLOOR;
   CHECK(openxrHeadsetGetRecenterStatus() == HEADSET_RECENTER_UNSUPPORTED);
   CHECK(!openxrHeadsetGetRecenterSpace());
   CHECK(!openxrHeadsetRecenter() && recenter.sets == 0);
-  state.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+  state.originType = ORIGIN_LOCAL;
   CHECK(openxrHeadsetGetRecenterStatus() == HEADSET_RECENTER_UNSUPPORTED);
   CHECK(!openxrHeadsetGetRecenterSpace());
   CHECK(!openxrHeadsetRecenter() && recenter.sets == 0);
-  state.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+  state.originType = ORIGIN_BOUNDS;
   CHECK(!recenter.heads && !recenter.opens && !recenter.gets && !recenter.sets);
   XrSpaceLocationFlags required = recenter.flags;
   for (unsigned bit = 0; bit < 4; bit++) {
@@ -602,7 +598,7 @@ static bool recenterStatus(void) {
   state.frameState.predictedDisplayTime = 100;
   CHECK(openxrHeadsetGetRecenterStatus() == HEADSET_RECENTER_AVAILABLE);
   CHECK(recenter.sampledSpace == state.spaces[DEVICE_HEAD]);
-  CHECK(recenter.sampledBase == stage && recenter.sampledBase != state.referenceSpace);
+  CHECK(recenter.sampledBase == stage);
   CHECK(recenter.sampledTime == state.frameState.predictedDisplayTime);
   CHECK(recenter.gets == 1 && !recenter.sets && !recenterEvents);
   return recenterCleanup();
@@ -610,17 +606,17 @@ static bool recenterStatus(void) {
 
 static bool recenterStage(void) {
   CHECK(recenterFixture());
-  XrSpace floor = state.referenceSpace;
+  XrSpace stage = state.origin;
   CHECK(openxrHeadsetRecenter());
   // Status samples once, then the reset brackets its own head sample with offset reads.
   CHECK(!strcmp(recenter.calls, "HGGHGS"));
   CHECK(recenter.sets == 1 && recenterEvents == 1);
-  CHECK(recenter.sampledBase == state.recenterSpace && recenter.sampledBase != floor);
+  CHECK(recenter.sampledBase == stage);
   CHECK(recenter.written.position.x == 12.f && recenter.written.position.z == 17.f);
   CHECK(recenter.written.position.y == -1.25f);
   CHECK(fabsf(recenter.written.orientation.y - sinf(.25f)) < 1e-5f);
   CHECK(fabsf(recenter.written.orientation.w - cosf(.25f)) < 1e-5f);
-  CHECK(state.referenceSpace == floor && state.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE);
+  CHECK(state.origin == stage && state.originType == ORIGIN_BOUNDS);
   CHECK(state.frameState.predictedDisplayTime == 100 && state.trackingInvalidated);
   CHECK(openxrHeadsetGetRecenterStatus() == HEADSET_RECENTER_UNAVAILABLE);
   CHECK(!openxrHeadsetRecenter() && recenter.sets == 1 && recenterEvents == 1);
@@ -634,7 +630,6 @@ static bool recenterInvalidation(void) {
   float position[3], orientation[4], linear[3], angular[3];
   unsigned heads = recenter.heads;
   CHECK(!openxrHeadsetGetPose(DEVICE_HEAD, position, orientation));
-  CHECK(!openxrHeadsetGetHandPose(SIDE_LEFT, HAND_GRIP, position, orientation));
   CHECK(!openxrHeadsetGetVelocity(DEVICE_HEAD, linear, angular));
   CHECK(!openxrHeadsetGetViewPose(0, position, orientation));
   CHECK(recenter.heads == heads && !recenter.views);
@@ -649,10 +644,9 @@ static bool recenterInvalidation(void) {
   CHECK(!state.trackingInvalidated && state.waited && recenter.waits == 2 && recenter.syncs == 1);
   CHECK(state.frameState.predictedDisplayTime == 200);
   CHECK(openxrHeadsetGetPose(DEVICE_HEAD, position, orientation));
-  CHECK(openxrHeadsetGetHandPose(SIDE_LEFT, HAND_GRIP, position, orientation));
   CHECK(openxrHeadsetGetVelocity(DEVICE_HEAD, linear, angular));
   CHECK(openxrHeadsetGetViewPose(0, position, orientation));
-  CHECK(recenter.heads == heads + 3 && recenter.views == 1 && recenterEvents == 1);
+  CHECK(recenter.heads == heads + 2 && recenter.views == 1 && recenterEvents == 1);
   return recenterCleanup();
 }
 
@@ -681,33 +675,30 @@ static bool recenterFailures(void) {
 }
 
 static bool stageSelection(void) {
-  for (unsigned seated = 0; seated < 2; seated++) {
+  for (HeadsetOrigin origin = ORIGIN_LOCAL; origin <= ORIGIN_BOUNDS; origin++) {
     CHECK(stageStartFixture());
-    state.config.seated = seated;
+    state.config.origin = origin;
+    CHECK(openxrHeadsetGetOrigin() == origin);
     CHECK(openxrHeadsetStart());
-    CHECK(state.monadoStage && state.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE);
-    CHECK(!openxrHeadsetIsSeated());
+    CHECK(state.monadoStage && openxrHeadsetGetOrigin() == ORIGIN_BOUNDS);
     CHECK(recenter.opens == 1 && recenter.creates == 1 && recenter.gets == 1);
     CHECK(!recenter.heads && !recenter.sets && !strcmp(recenter.calls, "G"));
-    CHECK(state.recenterSpace != state.referenceSpace);
-    unsigned rendering = (unsigned) (uintptr_t) state.referenceSpace;
-    unsigned sampling = (unsigned) (uintptr_t) state.recenterSpace;
-    CHECK(recenter.spaceTypes[rendering] == XR_REFERENCE_SPACE_TYPE_STAGE);
-    CHECK(recenter.spaceTypes[sampling] == XR_REFERENCE_SPACE_TYPE_STAGE);
+    unsigned stage = (unsigned) (uintptr_t) state.origin;
+    CHECK(state.origin == state.origins[ORIGIN_BOUNDS]);
+    CHECK(recenter.spaceTypes[stage] == XR_REFERENCE_SPACE_TYPE_STAGE);
     const XrPosef identity = { .orientation.w = 1.f };
-    CHECK(!memcmp(&recenter.spacePoses[rendering], &identity, sizeof(identity)));
-    CHECK(!memcmp(&recenter.spacePoses[sampling], &identity, sizeof(identity)));
+    CHECK(!memcmp(&recenter.spacePoses[stage], &identity, sizeof(identity)));
     unsigned spaces = recenter.referenceCreates;
-    XrSpace original = state.referenceSpace;
+    XrSpace original = state.origin;
     recenter.pendingChange = XR_REFERENCE_SPACE_TYPE_LOCAL;
     CHECK(openxrHeadsetPollEvents());
-    CHECK(!recenterEvents && state.referenceSpace == original && recenter.referenceCreates == spaces);
+    CHECK(!recenterEvents && state.origin == original && recenter.referenceCreates == spaces);
     recenter.pendingChange = XR_REFERENCE_SPACE_TYPE_STAGE;
     CHECK(openxrHeadsetPollEvents());
-    CHECK(recenterEvents == 1 && state.referenceSpace == original && recenter.referenceCreates == spaces);
+    CHECK(recenterEvents == 1 && state.origin == original && recenter.referenceCreates == spaces);
     CHECK(recenter.gets == 1 && !recenter.heads && !recenter.sets);
     CHECK(openxrStopSession());
-    CHECK(!state.monadoStage && !state.recenterSpace && !state.referenceSpaceType);
+    CHECK(!state.monadoStage && !state.origins[ORIGIN_BOUNDS] && openxrHeadsetGetOrigin() == origin);
     CHECK(recenter.referenceCreates == recenter.referenceDestroys);
     CHECK(recenterCleanup());
   }
@@ -715,8 +706,9 @@ static bool stageSelection(void) {
 }
 
 static bool stageFallback(void) {
-  for (unsigned failure = 0; failure < 10; failure++) {
+  for (unsigned failure = 0; failure < 9; failure++) {
     CHECK(stageStartFixture());
+    state.config.origin = ORIGIN_FLOOR;
     switch (failure) {
       case 0: CHECK(lovrHeadsetSetMonadoStageUnmapped(false)); break;
       case 1: state.runtimeManifestSelected = false; break;
@@ -726,15 +718,15 @@ static bool stageFallback(void) {
       case 5: recenter.failConnect = true; break;
       case 6: recenter.getResult = MND_ERROR_OPERATION_FAILED; break;
       case 7: recenter.failStageAt = 1; break;
-      case 8: recenter.failStageAt = 3; break;
-      case 9: manifestFailureAt = 1; break;
+      case 8: manifestFailureAt = 1; break;
     }
     CHECK(openxrHeadsetStart());
-    CHECK(!state.monadoStage && !state.recenterSpace);
-    CHECK(state.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT);
+    CHECK(!state.monadoStage && openxrHeadsetGetOrigin() == ORIGIN_FLOOR);
+    CHECK(!state.origins[ORIGIN_BOUNDS] == (failure == 7));
+    CHECK(recenter.spaceTypes[(uintptr_t) state.origin] == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT);
     CHECK(!recenter.heads && !recenter.sets);
     unsigned gets = recenter.gets, spaces = recenter.referenceCreates;
-    XrSpace original = state.referenceSpace;
+    XrSpace original = state.origin;
     recenter.missingSymbol = recenter.wrongVersion = recenter.failConnect = false;
     recenter.getResult = MND_SUCCESS;
     recenter.failStageAt = manifestFailureAt = 0;
@@ -743,7 +735,7 @@ static bool stageFallback(void) {
     CHECK(!openxrHeadsetRecenter());
     recenter.pendingChange = XR_REFERENCE_SPACE_TYPE_LOCAL;
     CHECK(openxrHeadsetPollEvents());
-    CHECK(!state.monadoStage && state.referenceSpace == original);
+    CHECK(!state.monadoStage && state.origin == original);
     CHECK(recenter.referenceCreates == spaces && recenter.gets == gets && !recenter.heads && !recenter.sets);
     CHECK(openxrStopSession());
     CHECK(recenter.referenceCreates == recenter.referenceDestroys);
@@ -759,6 +751,34 @@ static bool stageFallback(void) {
   return recenterCleanup();
 }
 
+static bool originSelection(void) {
+  // Without a local-floor space, the floor is the local space lowered to the measured stage height.
+  CHECK(stageStartFixture());
+  state.runtimeManifestSelected = false;
+  state.extensions.localFloor = false;
+  state.config.origin = ORIGIN_FLOOR;
+  CHECK(openxrHeadsetStart() && openxrHeadsetGetOrigin() == ORIGIN_FLOOR);
+  XrSpace floor = state.origin;
+  CHECK(floor == state.origins[ORIGIN_FLOOR] && recenter.spaceTypes[(uintptr_t) floor] == XR_REFERENCE_SPACE_TYPE_LOCAL);
+  recenter.pendingChange = XR_REFERENCE_SPACE_TYPE_LOCAL;
+  CHECK(openxrHeadsetPollEvents() && recenterEvents == 1);
+  CHECK(state.origin != floor && state.origin == state.origins[ORIGIN_FLOOR]);
+  CHECK(openxrStopSession() && recenter.referenceCreates == recenter.referenceDestroys);
+  CHECK(recenterCleanup());
+
+  // A runtime without the requested space falls back to the floor, and a restart asks for it again.
+  CHECK(stageStartFixture());
+  state.runtimeManifestSelected = false;
+  state.config.origin = ORIGIN_BOUNDS;
+  recenter.failStageAt = 1;
+  CHECK(openxrHeadsetStart() && openxrHeadsetGetOrigin() == ORIGIN_FLOOR);
+  CHECK(openxrStopSession());
+  CHECK(openxrHeadsetStart() && openxrHeadsetGetOrigin() == ORIGIN_BOUNDS);
+  CHECK(state.spaces[DEVICE_FLOOR] == state.origins[ORIGIN_BOUNDS]);
+  CHECK(openxrStopSession() && recenter.referenceCreates == recenter.referenceDestroys);
+  return recenterCleanup();
+}
+
 int main(int argc, char** argv) {
   NativeTest tests[] = {
     { "openxr.connect.no-overlay", noOverlay },
@@ -769,6 +789,7 @@ int main(int argc, char** argv) {
     { "openxr.connect.matching-manifest", matchingManifest },
     { "openxr.connect.stage-selection", stageSelection },
     { "openxr.connect.stage-fallback", stageFallback },
+    { "openxr.connect.origin-selection", originSelection },
     { "openxr.connect.recenter-status", recenterStatus },
     { "openxr.connect.recenter-stage", recenterStage },
     { "openxr.connect.recenter-invalidation", recenterInvalidation },

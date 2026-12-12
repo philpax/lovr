@@ -34,11 +34,14 @@
 [submodule "deps/luau"]
 	path = deps/luau
 	url = https://github.com/philpax/luau.git
-	branch = lunette
-	update = rebase
+	branch = master
+	update = merge
 [submodule "deps/phonon"]
 	path = deps/phonon
 	url = https://github.com/bjornbytes/steam-audio
 [submodule "deps/openvr"]
 	path = deps/openvr
 	url = https://github.com/ValveSoftware/openvr.git
+[submodule "deps/jolt"]
+	path = deps/jolt
+	url = https://github.com/jrouwe/JoltPhysics

@@ -19,6 +19,7 @@ StringEntry lovrEventType[] = {
   [EVENT_FOCUS] = ENTRY("focus"),
   [EVENT_MOUNT] = ENTRY("mount"),
   [EVENT_RECENTER] = ENTRY("recenter"),
+  [EVENT_RELOCATE] = ENTRY("relocate"),
   [EVENT_MODELSCHANGED] = ENTRY("modelschanged"),
   [EVENT_RESIZE] = ENTRY("resize"),
   [EVENT_KEYPRESSED] = ENTRY("keypressed"),
@@ -32,6 +33,7 @@ StringEntry lovrEventType[] = {
   [EVENT_THREAD_ERROR] = ENTRY("threaderror"),
 #endif
   [EVENT_FILECHANGED] = ENTRY("filechanged"),
+  [EVENT_FILEDROPPED] = ENTRY("filedropped"),
   [EVENT_PERMISSION] = ENTRY("permission"),
   { 0 }
 };
@@ -75,8 +77,9 @@ static int nextEvent(lua_State* L) {
 
   switch (event.type) {
     case EVENT_QUIT:
-      lua_pushnumber(L, event.data.quit.exitCode);
-      return 2;
+      lua_pushinteger(L, event.data.quit.status);
+      luax_pushenum(L, DisplayType, event.data.quit.display);
+      return 3;
 
     case EVENT_VISIBLE:
       lua_pushboolean(L, event.data.visible.visible);
@@ -93,6 +96,9 @@ static int nextEvent(lua_State* L) {
       return 2;
 
     case EVENT_RECENTER:
+      return 1;
+
+    case EVENT_RELOCATE:
       return 1;
 
     case EVENT_MODELSCHANGED:
@@ -157,6 +163,11 @@ static int nextEvent(lua_State* L) {
       lovrFree(event.data.file.oldpath);
       return 4;
 
+    case EVENT_FILEDROPPED:
+      lua_pushstring(L, event.data.drop.path);
+      lovrFree(event.data.drop.path);
+      return 2;
+
     case EVENT_PERMISSION:
       luax_pushenum(L, Permission, event.data.permission.permission);
       lua_pushboolean(L, event.data.permission.granted);
@@ -168,6 +179,7 @@ static int nextEvent(lua_State* L) {
         luax_pushvariant(L, variant);
         lovrVariantDestroy(variant);
       }
+      lovrFree(event.data.custom.data);
       return event.data.custom.count + 1;
 
     default:
@@ -204,9 +216,9 @@ static int l_lovrEventPush(lua_State* L) {
 }
 
 static int l_lovrEventQuit(lua_State* L) {
-  int exitCode = luaL_optinteger(L, 1, 0);
-  Event event = { .type = EVENT_QUIT, .data.quit.exitCode = exitCode };
-  lovrEventPush(event);
+  int status = luaL_optinteger(L, 1, 0);
+  DisplayType display = luax_checkenum(L, 2, DisplayType, "window");
+  lovrEventPush((Event) { .type = EVENT_QUIT, .data.quit = { status, display } });
   return 0;
 }
 

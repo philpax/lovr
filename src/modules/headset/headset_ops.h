@@ -13,7 +13,10 @@ typedef struct HeadsetOps {
   const char* (*HeadsetGetDriver)(void);
   void (*HeadsetGetFeatures)(HeadsetFeatures* features);
   uint32_t (*HeadsetGetLayerLimit)(void);
-  bool (*HeadsetIsSeated)(void);
+  HeadsetOrigin (*HeadsetGetOrigin)(void);
+  // Optional: a backend without other origins or a world map leaves these null.
+  bool (*HeadsetGetOriginPose)(HeadsetOrigin origin, float position[3], float orientation[4]);
+  bool (*HeadsetGetWorldKey)(uint8_t id[16]);
   // Optional: only backends with a runtime-wide reset implement these.
   HeadsetRecenterStatus (*HeadsetGetRecenterStatus)(void);
   const char* (*HeadsetGetRecenterSpace)(void);
@@ -32,8 +35,11 @@ typedef struct HeadsetOps {
   float* (*HeadsetGetRefreshRates)(uint32_t* count);
   float (*HeadsetGetRefreshRate)(void);
   bool (*HeadsetSetRefreshRate)(float refreshRate);
-  void (*HeadsetGetFoveation)(FoveationLevel* level, bool* dynamic);
-  bool (*HeadsetSetFoveation)(FoveationLevel level, bool dynamic);
+  void (*HeadsetGetFoveation)(FoveationLevel* level, bool* dynamic, FoveationMode* mode);
+  bool (*HeadsetSetFoveation)(FoveationLevel level, bool dynamic, FoveationMode mode);
+  // Optional: offsets belong to backends that shift a runtime density map, and the mask to ones with a visibility mesh.
+  const float* (*HeadsetGetFoveationOffsets)(void);
+  bool (*HeadsetGetMask)(struct Mesh** mesh);
   // Optional: a backend without frame timing or a foveation overlay leaves these null.
   bool (*HeadsetGetFrameTiming)(HeadsetFrameTiming* timing);
   bool (*HeadsetGetFoveationOverlay)(void);
@@ -48,7 +54,6 @@ typedef struct HeadsetOps {
   void (*HeadsetGetClipDistance)(float* clipNear, float* clipFar);
   void (*HeadsetSetClipDistance)(float clipNear, float clipFar);
   void (*HeadsetGetBoundsDimensions)(float* width, float* depth);
-  bool (*HeadsetGetHandPose)(Side side, HandPose type, float* position, float* orientation);
   bool (*HeadsetGetPose)(Device device, float* position, float* orientation);
   bool (*HeadsetGetVelocity)(Device device, float* velocity, float* angularVelocity);
   bool (*HeadsetIsDown)(Device device, DeviceButton button, bool* down, bool* changed);
@@ -93,6 +98,7 @@ typedef struct HeadsetOps {
   double (*HeadsetGetDisplayPeriod)(void);
   double (*HeadsetGetDeltaTime)(void);
   bool (*HeadsetGetDepthTexture)(struct Texture** texture);
+  bool (*HeadsetGetFoveationTexture)(struct Texture** texture);
 } HeadsetOps;
 
 extern const HeadsetOps lovrHeadsetOpenXROps;

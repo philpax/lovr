@@ -19,7 +19,7 @@ StringEntry lovrMaterialTexture[] = {
 
 static bool luaSessionGuards(void) {
   beginMaterials();
-  Texture* texture = rootTexture();
+  Texture* texture = materialTexture();
   CHECK(lovrGraphicsRegisterSessionTexture(texture));
   Pass* pass = lovrPassCreate("Session");
   Pass* live = lovrPassCreate("Live");

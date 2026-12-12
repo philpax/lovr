@@ -12,10 +12,10 @@ static unsigned pipelineDestroys;
 static unsigned pipelineCreates;
 static unsigned shaderDestroys;
 static bool pipelineInitFails;
-static bool pipelineSlow;
 static bool pipelineWorker;
 static fn_job* pendingPipelineJob;
 static void* pendingPipelineArgument;
+static atomic_uint* pendingPipelineCounter;
 static unsigned liveViews;
 static bool runtimeAlive = true;
 static bool prepareFails;
@@ -102,7 +102,7 @@ void gpu_import_release(gpu_stream* stream, gpu_texture* texture, uint32_t layou
 gpu_stream* gpu_stream_begin(const char* label) { abort(); }
 bool gpu_stream_end(gpu_stream* stream) { abort(); }
 void gpu_render_begin(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps) { abort(); }
-void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps) { abort(); }
+void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps, int32_t* offsets, uint32_t offsetCount) { abort(); }
 void gpu_compute_begin(gpu_stream* stream, gpu_timestamp_writes* timestamps) { abort(); }
 void gpu_compute_end(gpu_stream* stream, gpu_timestamp_writes* timestamps) { abort(); }
 void gpu_set_viewport(gpu_stream* stream, float viewport[4], float depthRange[2]) { abort(); }
@@ -137,25 +137,27 @@ size_t gpu_sizeof_pipeline(void) { return 8; }
 size_t gpu_sizeof_shader(void) { return 8; }
 size_t gpu_sizeof_layout(void) { return 8; }
 bool gpu_tally_init(gpu_tally* tally, gpu_tally_info* info) { (void) tally; (void) info; return true; }
-bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info, bool* slow) {
-  (void) pipeline; (void) info;
+bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_program_info* program, gpu_pipeline_info* info, bool* slow) {
+  (void) pipeline; (void) program; (void) info;
   pipelineCreates++;
-  if (slow) *slow = pipelineSlow;
+  if (slow) *slow = false;
   return !pipelineInitFails;
 }
-bool gpu_pipeline_init_compute(gpu_pipeline* pipeline, gpu_compute_pipeline_info* info) {
-  (void) pipeline; (void) info;
+bool gpu_pipeline_init_compute(gpu_pipeline* pipeline, gpu_program_info* program, const char* label) {
+  (void) pipeline; (void) program; (void) label;
   pipelineCreates++;
   return !pipelineInitFails;
 }
 bool gpu_shader_init(gpu_shader* shader, gpu_shader_info* info) { (void) shader; (void) info; return true; }
 bool gpu_layout_init(gpu_layout* layout, gpu_layout_info* info) { (void) layout; (void) info; return true; }
 bool gpu_submit(gpu_stream** streams, uint32_t count, uint32_t tick) { abort(); }
-bool job_start(fn_job* fn, void* arg) {
+bool job_start(fn_job* fn, void* arg, atomic_uint* counter) {
   if (!pipelineWorker) return false;
   if (pendingPipelineJob) abort();
   pendingPipelineJob = fn;
   pendingPipelineArgument = arg;
+  pendingPipelineCounter = counter;
+  if (counter) atomic_fetch_add(counter, 1);
   return true;
 }
 void job_spin(void) {
@@ -163,6 +165,7 @@ void job_spin(void) {
   fn_job* fn = pendingPipelineJob;
   pendingPipelineJob = NULL;
   fn(pendingPipelineArgument);
+  if (pendingPipelineCounter) atomic_fetch_sub(pendingPipelineCounter, 1);
 }
 double os_get_time(void) { abort(); }
 #ifndef LOVR_LAYER_GRAPHICS_HARNESS
@@ -181,6 +184,16 @@ static Texture* rootTexture(void) {
   state.features.formats[FORMAT_RGBA8][0] = GPU_FEATURE_SAMPLE | GPU_FEATURE_RENDER;
   TextureInfo info = { .type = TEXTURE_ARRAY, .format = FORMAT_RGBA8, .width = 64, .height = 64,
     .layers = 2, .mipmaps = 1, .samples = 1, .usage = TEXTURE_SAMPLE | TEXTURE_RENDER };
+  Texture* texture = lovrTextureCreate(&info);
+  if (!texture) abort();
+  return texture;
+}
+
+// Material textures are 2D, unless the material comes from lovrTextureToMaterial.
+static Texture* materialTexture(void) {
+  lovrRelease(rootTexture(), lovrTextureDestroy);
+  TextureInfo info = { .type = TEXTURE_2D, .format = FORMAT_RGBA8, .width = 64, .height = 64,
+    .layers = 1, .mipmaps = 1, .samples = 1, .usage = TEXTURE_SAMPLE | TEXTURE_RENDER };
   Texture* texture = lovrTextureCreate(&info);
   if (!texture) abort();
   return texture;
@@ -379,7 +392,7 @@ static bool materialRootDiesFirst(void) {
   lovrRetain(material);
   unsigned before = textureDestroys;
   lovrRelease(root, lovrTextureDestroy);
-  CHECK(textureDestroys == before + 1);
+  CHECK(textureDestroys == before + 2 && !liveViews);
   CHECK(!sessionTextures);
   CHECK(material->sessionDead && !lovrMaterialIsValid(material));
   Pass* pass = lovrPassCreate(NULL);
@@ -395,7 +408,7 @@ static bool materialRootDiesFirst(void) {
 
 static bool materialDeadTexture(void) {
   beginMaterials();
-  Texture* root = rootTexture();
+  Texture* root = materialTexture();
   CHECK(lovrGraphicsRegisterSessionTexture(root));
   Material* material = lovrMaterialCreate(root);
   CHECK(material && lovrMaterialIsValid(material));
@@ -507,9 +520,9 @@ static bool recordedTextureBinding(bool compute) {
   CHECK(state.defaultMaterial);
   ShaderSource stages[] = {
     lovrGraphicsGetDefaultShaderSource(SHADER_MASK, STAGE_VERTEX),
-    { STAGE_FRAGMENT, NULL, sampleShader, sizeof(sampleShader) }
+    { STAGE_FRAGMENT, sampleShader, sizeof(sampleShader) }
   };
-  ShaderSource storage = { STAGE_COMPUTE, NULL, storageShader, sizeof(storageShader) };
+  ShaderSource storage = { STAGE_COMPUTE, storageShader, sizeof(storageShader) };
   ShaderInfo shaderInfo = { .type = compute ? SHADER_COMPUTE : SHADER_GRAPHICS,
     .stages = compute ? &storage : stages, .stageCount = compute ? 1 : 2 };
   Shader* shader = lovrShaderCreate(&shaderInfo);
@@ -578,7 +591,7 @@ static bool rejectedIndirect(void) {
   Shader* shader = lovrShaderCreate(&shaderInfo);
   CHECK(shader);
   for (unsigned reset = 0; reset < 2; reset++) {
-    Texture* root = rootTexture();
+    Texture* root = materialTexture();
     CHECK(lovrGraphicsRegisterSessionTexture(root));
     Material* material = lovrMaterialCreate(root);
     CHECK(material);
@@ -761,58 +774,50 @@ static bool shaderPipelineLifetime(void) {
 }
 
 static bool shaderPipelineCache(void) {
-  initAllocator(&thread.stack);
   pipelineCreates = pipelineDestroys = deferredDestroys = 0;
-  gpu_shader_flag flags = { .id = 0, .type = GPU_FLAG_I32 };
-  gpu_pipeline_info info = { .shader = (gpu_shader*) &flags, .flags = &flags };
-  for (uint32_t i = 0; i < 9000; i++) {
-    Shader* shader = lovrCalloc(sizeof(Shader) + gpu_sizeof_shader());
-    shader->gpu = (gpu_shader*) (shader + 1);
-    PipelineJob* jobs = NULL;
-    gpu_pipeline* pipeline = getShaderPipeline(shader, &info, &jobs);
-    CHECK(pipeline && finishPipelineJobs(jobs, true));
-    unsigned created = pipelineCreates;
-    CHECK(getShaderPipeline(shader, &info, &jobs) == pipeline && pipelineCreates == created);
-    CHECK(shader->pipelineLookup.used == 1);
-    lovrShaderDestroy(shader);
-    CHECK(pipelineDestroys == i + 1);
-    thread.stack.cursor = 0;
-  }
-  CHECK(pipelineCreates == 9000 && pipelineDestroys == 9000);
-
+  unsigned counted = atomic_load(&state.pipelineCount);
   Shader* parent = lovrCalloc(sizeof(Shader) + gpu_sizeof_shader());
   parent->ref = 1;
   parent->gpu = (gpu_shader*) (parent + 1);
   parent->flags = lovrCalloc(sizeof(gpu_shader_flag));
   parent->flagLookup = lovrCalloc(sizeof(uint32_t));
+  CHECK(lovrShaderInit(parent));
   Shader* clone = lovrShaderClone(parent, NULL, 0);
   CHECK(clone);
-  PipelineJob* jobs = NULL;
-  gpu_pipeline* a = getShaderPipeline(parent, &info, &jobs);
-  gpu_pipeline* b = getShaderPipeline(clone, &info, &jobs);
-  CHECK(a != b && finishPipelineJobs(jobs, true));
-  CHECK(parent->pipelineLookup.used == 1 && clone->pipelineLookup.used == 1);
+  // Each shader owns the pipelines it compiled, including one for every variant it was drawn with.
+  for (uint64_t i = 0; i < 100; i++) {
+    map_set(&parent->pipelines, hash64(&i, sizeof(i)), i);
+    atomic_fetch_add(&state.pipelineCount, 1);
+  }
+  map_set(&clone->pipelines, 1, 1);
+  atomic_fetch_add(&state.pipelineCount, 1);
+  CHECK(parent->pipelines.used == 100 && clone->pipelines.used == 1);
   lovrRelease(parent, lovrShaderDestroy);
+  CHECK(pipelineDestroys == 0);
   lovrRelease(clone, lovrShaderDestroy);
-  CHECK(pipelineDestroys == 9002);
+  CHECK(pipelineDestroys == 101 && deferredDestroys == 101);
+  CHECK(atomic_load(&state.pipelineCount) == counted);
+  return true;
+}
 
-  parent = lovrCalloc(sizeof(Shader) + gpu_sizeof_shader());
-  parent->ref = 1;
-  parent->gpu = (gpu_shader*) (parent + 1);
-  pipelineSlow = pipelineWorker = true;
-  jobs = NULL;
-  CHECK(getShaderPipeline(parent, &info, &jobs));
-  CHECK(pendingPipelineJob && !jobs->done);
+static bool pipelineJobs(void) {
+  strcpy(error, "compile failed");
+  pipelineCreates = 0;
+  atomic_uint counter = 0;
+  Pass pass = { 0 };
+  PipelineJob jobs[2] = { { .next = &jobs[1] }, { 0 } };
+  pass.pipelineJobs = jobs;
+  pipelineWorker = true;
+  CHECK(job_start(compilePipeline, &jobs[0], &counter) && atomic_load(&counter) == 1);
+  CHECK(waitForPipelines(&pass, &counter));
+  CHECK(!atomic_load(&counter) && !pendingPipelineJob && pipelineCreates == 1);
+  // A worker's error reaches the thread that records the pass.
   pipelineInitFails = true;
-  gpu_pipeline_info changed = info;
-  changed.viewCount = 2;
-  CHECK(!getShaderPipeline(parent, &changed, &jobs));
-  CHECK(!finishPipelineJobs(jobs, false) && !pendingPipelineJob);
-  pipelineInitFails = pipelineSlow = pipelineWorker = false;
-  lovrRelease(parent, lovrShaderDestroy);
-  CHECK(pipelineDestroys == 9004);
-  lovrFree(thread.stack.memory);
-  thread.stack = (Allocator) { 0 };
+  CHECK(job_start(compilePipeline, &jobs[1], &counter));
+  CHECK(!waitForPipelines(&pass, &counter));
+  CHECK(strstr(lovrGetError(), "compile failed") && !jobs[0].error && jobs[1].error);
+  pipelineInitFails = pipelineWorker = false;
+  error[0] = '\0';
   return true;
 }
 
@@ -830,7 +835,7 @@ static bool shaderCloneFailure(void) {
   pipelineInitFails = true;
   CHECK(!lovrShaderClone(parent, NULL, 0));
   pipelineInitFails = false;
-  CHECK(atomic_load(&parent->ref) == 1 && pipelineDestroys == retired + 1);
+  CHECK(atomic_load(&parent->ref) == 1 && pipelineDestroys == retired);
   lovrRelease(parent, lovrShaderDestroy);
   return true;
 }
@@ -839,6 +844,7 @@ int main(int argc, char** argv) {
   NativeTest tests[] = {
     { "graphics.session.shader-pipeline-lifetime", shaderPipelineLifetime },
     { "graphics.session.shader-pipeline-cache", shaderPipelineCache },
+    { "graphics.session.pipeline-jobs", pipelineJobs },
     { "graphics.session.shader-clone-failure", shaderCloneFailure },
     { "graphics.session.texture-lifetime", textureLifetime },
     { "graphics.session.pass-lifetime", passLifetime },

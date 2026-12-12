@@ -19,7 +19,6 @@ dev
 - Add `i8`, `i8x2`, `u8`, `u8x2`, `sn8`, `sn8x2`, `un8`, `un8x2`, `sn16`, `un16`, and `f16` `DataType`s.
 - Add `sleep` callback to `World:setCallbacks`.
 - Add `linearDamping` and `angularDamping` settings to `lovr.physics.newWorld`.
-- Add `lovr.headset.getHandPosition/Orientation/Pose`.
 - Add getters and setters for `Material` properties.
 - Add `doubleSided` property to `Material`.
 - Add `Model:setMaterial`.
@@ -28,6 +27,18 @@ dev
 - Add `ModelData:getTriangles`.
 - Add `timeBeforeSleep` and `sleepVelocityThreshold` settings to `lovr.physics.newWorld`.
 - Add `lovr.data.compress/decompress`.
+- Add `t.headset.dynamicresolution`.
+- Add `t.headset.compressedfoveation`.
+- Add `readonly` flag to `depth` table in `Pass:setCanvas`.
+- Add `lovr.filedropped` event.
+- Add `lovr.filesystem.exists`.
+- Add `pipelines` field to `lovr.graphics.getStats` table.
+- Add support for the `EXT_texture_astc` glTF extension.
+- Add support for the `KHR_materials_emissive_strength` glTF extension.
+- Add support for glTF models with sparse accessors.
+- Add `lovr.headset.getDepthTexture` and `lovr.headset.getFoveationTexture`.
+- Add `t.headset.origin`, `lovr.headset.getOrigin`, and `lovr.headset.getOriginPose`.
+- Add `lovr.headset.getWorldKey` and `lovr.relocate` event.
 
 ### Change
 
@@ -50,6 +61,40 @@ dev
 - Change `lovr.graphics.newMaterial` to also take a `Texture` or an `Image`.
 - Change `uvShift` and `uvScale` material properties to be named `quad`.
 - Change `ModelData` node accessors to return transforms in global space by default.
+- Change `t.headset.mask` to be `false` by default.
+- Change `lovr.filesystem` methods to work with absolute paths (instead of treating them as virtual paths).
+- Change `lovr.filesystem.getSource` to always return an absolute path.
+- Change `glow`, `alphaCutoff`, and `normalMap` shader flags to be enabled automatically as needed.
+- Change `lovr.quit` and `lovr.event.quit` to take a `DisplayType`.
+- Change `lovr.math.gammaToLinear` and `lovr.math.linearToGamma` to also take vectors.
+- Change `Pass:roundrect` border radius to accept a table for per-corner radii.
+
+### Fix
+
+- Fix issues with `lovr.graphics.compileShader`.
+- Fix crash when drawing skinned models with no skinned vertices.
+
+### Deprecate
+
+- Deprecate `lovr.headset.getTime` (use `lovr.timer.getDisplayTime`).
+- Deprecate `lovr.headset.getDeltaTime` (use `lovr.timer.getDelta`).
+- Deprecate `gpuTime` and `submitTime` fields of `Pass:getStats` (use `lovr.graphics.getTiming`).
+- Deprecate builtin shader flags except for `alphaCutoff`, `normalMap`, and `vertexTangents`.
+- Deprecate `t.headset.seated` and `lovr.headset.isSeated` (use `t.headset.origin` / `lovr.headset.getOrigin`).
+- Deprecate `floor` device (use `lovr.headset.getOriginPose` with `bounds` origin).
+
+### Remove
+
+- Remove `Collider:is/setGravityIgnored` (previously deprecated).
+- Remove `World:get/setTightness` (previously deprecated).
+- Remove `World:get/setResponseTime` (previously deprecated).
+- Remove `World:get/setLinearDamping` (previously deprecated).
+- Remove `World:get/setAngularDamping` (previously deprecated).
+- Remove `World:is/setSleepingAllowed` (previously deprecated).
+- Remove `World:get/setStepCount` (previously deprecated).
+
+v0.19.1 - 2026-11-10
+---
 
 ### Fix
 
@@ -78,23 +123,13 @@ dev
 - Fix `lovr.graphics.newBuffer` not throwing errors properly.
 - Fix issue where exit status was always zero.
 - Fix `World:getTags`.
-
-### Deprecate
-
-- Deprecate `lovr.headset.getTime` (use `lovr.timer.getDisplayTime`).
-- Deprecate `lovr.headset.getDeltaTime` (use `lovr.timer.getDelta`).
-- Deprecate `gpuTime` and `submitTime` fields of `Pass:getStats` (use `lovr.graphics.getTiming`).
-- Deprecate the `grip`, `point`, `pinch`, `poke`, and `palm` hand devices (use `lovr.headset.getHandPose`).
-
-### Remove
-
-- Remove `Collider:is/setGravityIgnored` (previously deprecated).
-- Remove `World:get/setTightness` (previously deprecated).
-- Remove `World:get/setResponseTime` (previously deprecated).
-- Remove `World:get/setLinearDamping` (previously deprecated).
-- Remove `World:get/setAngularDamping` (previously deprecated).
-- Remove `World:is/setSleepingAllowed` (previously deprecated).
-- Remove `World:get/setStepCount` (previously deprecated).
+- Fix memory leak when creating an invalid `MeshShape`/`ConvexShape`/`TerrainShape`.
+- Fix high CPU usage when using `Channel:push/pop` with a timeout.
+- Fix `CapsuleShape:setRadius`.
+- Fix `World:isCollisionEnabledBetween` when given `nil` tags.
+- Fix `World` memory leak.
+- Fix `Buffer:setData` when setting a table of numbers on a vector array field.
+- Fix race condition in audio thread.
 
 v0.19.0 - 2026-06-07
 ---

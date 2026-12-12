@@ -206,8 +206,16 @@ uint32_t lovrHeadsetGetLayerLimit(void) {
   return ops->HeadsetGetLayerLimit();
 }
 
-bool lovrHeadsetIsSeated(void) {
-  return ops->HeadsetIsSeated();
+HeadsetOrigin lovrHeadsetGetOrigin(void) {
+  return ops->HeadsetGetOrigin();
+}
+
+bool lovrHeadsetGetOriginPose(HeadsetOrigin origin, float position[3], float orientation[4]) {
+  return ops->HeadsetGetOriginPose && ops->HeadsetGetOriginPose(origin, position, orientation);
+}
+
+bool lovrHeadsetGetWorldKey(uint8_t id[16]) {
+  return ops->HeadsetGetWorldKey && ops->HeadsetGetWorldKey(id);
 }
 
 HeadsetRecenterStatus lovrHeadsetGetRecenterStatus(void) {
@@ -281,12 +289,21 @@ bool lovrHeadsetSetRefreshRate(float refreshRate) {
   return ops->HeadsetSetRefreshRate(refreshRate);
 }
 
-void lovrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic) {
-  ops->HeadsetGetFoveation(level, dynamic);
+void lovrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic, FoveationMode* mode) {
+  ops->HeadsetGetFoveation(level, dynamic, mode);
 }
 
-bool lovrHeadsetSetFoveation(FoveationLevel level, bool dynamic) {
-  return ops->HeadsetSetFoveation(level, dynamic);
+bool lovrHeadsetSetFoveation(FoveationLevel level, bool dynamic, FoveationMode mode) {
+  return ops->HeadsetSetFoveation(level, dynamic, mode);
+}
+
+const float* lovrHeadsetGetFoveationOffsets(void) {
+  return ops->HeadsetGetFoveationOffsets ? ops->HeadsetGetFoveationOffsets() : NULL;
+}
+
+bool lovrHeadsetGetMask(struct Mesh** mesh) {
+  *mesh = NULL;
+  return !ops->HeadsetGetMask || ops->HeadsetGetMask(mesh);
 }
 
 bool lovrHeadsetGetFrameTiming(HeadsetFrameTiming* timing) {
@@ -340,10 +357,6 @@ void lovrHeadsetSetClipDistance(float clipNear, float clipFar) {
 
 void lovrHeadsetGetBoundsDimensions(float* width, float* depth) {
   ops->HeadsetGetBoundsDimensions(width, depth);
-}
-
-bool lovrHeadsetGetHandPose(Side side, HandPose type, float* position, float* orientation) {
-  return ops->HeadsetGetHandPose(side, type, position, orientation);
 }
 
 bool lovrHeadsetGetPose(Device device, float* position, float* orientation) {
@@ -520,4 +533,8 @@ double lovrHeadsetGetDeltaTime(void) {
 
 bool lovrHeadsetGetDepthTexture(struct Texture** texture) {
   return ops->HeadsetGetDepthTexture(texture);
+}
+
+bool lovrHeadsetGetFoveationTexture(struct Texture** texture) {
+  return ops->HeadsetGetFoveationTexture(texture);
 }

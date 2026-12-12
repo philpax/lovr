@@ -103,6 +103,7 @@ static struct {
   float clipFar;
   FoveationLevel foveationLevel;
   bool foveationDynamic;
+  FoveationMode foveationMode;
   bool foveationOverlay;
 } state;
 
@@ -434,19 +435,27 @@ static bool active(void) { return state.generation != 0 && !state.stopping; }
 static uint32_t generation(void) { return state.generation; }
 static const char* name(void) { return NULL; }
 static const char* driver(void) { return connected() ? "SteamVR" : NULL; }
-static bool seated(void) { return state.config.seated; }
+static bool seated(void) { return state.config.origin == ORIGIN_LOCAL; }
+// The standing universe is both the floor and the play area, and SteamVR has no world-locked space.
+static HeadsetOrigin headsetOrigin(void) {
+  switch (state.config.origin) {
+    case ORIGIN_LOCAL:
+    case ORIGIN_BOUNDS: return state.config.origin;
+    default: return ORIGIN_FLOOR;
+  }
+}
 static HeadsetRecenterStatus getRecenterStatus(void) {
   if (!active()) return HEADSET_RECENTER_UNAVAILABLE;
-  return lovrOpenVRGetRecenterStatus(&state.runtime, state.config.seated ?
+  return lovrOpenVRGetRecenterStatus(&state.runtime, seated() ?
     ETrackingUniverseOrigin_TrackingUniverseSeated : ETrackingUniverseOrigin_TrackingUniverseStanding);
 }
-static const char* recenterSpace(void) { return state.config.seated ? "seated" : "standing"; }
+static const char* recenterSpace(void) { return seated() ? "seated" : "standing"; }
 static bool recenter(void) {
   if (!active()) {
     lovrSetError("openvr: recenter: headset session is not active");
     return false;
   }
-  if (!lovrOpenVRRecenter(&state.runtime, state.config.seated ?
+  if (!lovrOpenVRRecenter(&state.runtime, seated() ?
       ETrackingUniverseOrigin_TrackingUniverseSeated : ETrackingUniverseOrigin_TrackingUniverseStanding)) return false;
   // The runtime event can arrive later; no old-origin snapshot remains usable after the commit.
   return projectionResult(invalidateFrame());
@@ -464,7 +473,13 @@ static bool start(void) {
 
 static void features(HeadsetFeatures* output) {
   memset(output, 0, sizeof(*output));
+  uint32_t texel[2];
+  HmdVector2_t gaze[2];
+  struct VR_IVRSystem_FnTable* system = state.runtime.system;
   output->overlay = true;
+  output->foveation = lovrGraphicsGetFoveationTexelSize(texel);
+  output->foveationEyeTracked = output->foveation && system && system->GetEyeTrackedFoveationCenter &&
+    system->GetEyeTrackedFoveationCenter(&gaze[0], &gaze[1]);
   output->layerColor = true;
   output->layerCurve = true;
 }
@@ -509,7 +524,7 @@ static Layer* layerCreate(const LayerInfo* info) {
     .textureLayout = info->stereo ? OPENVR_PANEL_TEXTURE_SIDE_BY_SIDE_2D : OPENVR_PANEL_TEXTURE_MONO_2D, .filter = OPENVR_PANEL_FILTER_RUNTIME_DEFAULT,
     .order = state.config.overlayOrder,
     .transform = OPENVR_PANEL_ABSOLUTE,
-    .origin = state.config.seated ? ETrackingUniverseOrigin_TrackingUniverseSeated : ETrackingUniverseOrigin_TrackingUniverseStanding,
+    .origin = seated() ? ETrackingUniverseOrigin_TrackingUniverseSeated : ETrackingUniverseOrigin_TrackingUniverseStanding,
     .pose = { .m = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } } }
   };
   layer->next = state.all;
@@ -724,11 +739,11 @@ static bool pollEvents(void) {
   pushEventTransitions(&effects);
   if (!state.events.inputFocus) clearInteraction();
   bool ok = true;
-  if ((state.config.seated && effects.invalidateSeated) || (!state.config.seated && effects.invalidateStanding)) {
+  if ((seated() && effects.invalidateSeated) || (!seated() && effects.invalidateStanding)) {
     ok = projectionResult(invalidateFrame());
     lovrEventPush((Event) { .type = EVENT_RECENTER });
   }
-  if (effects.requestQuit) lovrEventPush((Event) { .type = EVENT_QUIT, .data.quit.exitCode = 0 });
+  if (effects.requestQuit) lovrEventPush((Event) { .type = EVENT_QUIT, .data.quit.display = DISPLAY_HEADSET });
   return ok;
 }
 static EVRInputError hapticPulse(void* context, Device device, float strength, float duration, float frequency) {
@@ -804,7 +819,7 @@ static void traceInput(OpenVRFrameResult result, EVRInputError error) {
 
 static bool update(void) {
   lovrAssert(active(), "openvr: frame update requires an active session");
-  ETrackingUniverseOrigin origin = state.config.seated ? ETrackingUniverseOrigin_TrackingUniverseSeated : ETrackingUniverseOrigin_TrackingUniverseStanding;
+  ETrackingUniverseOrigin origin = seated() ? ETrackingUniverseOrigin_TrackingUniverseSeated : ETrackingUniverseOrigin_TrackingUniverseStanding;
   state.scene.captured = false;
   state.scene.prepared = false;
   state.scene.requested = false;
@@ -864,16 +879,18 @@ static void dimensions(uint32_t* width, uint32_t* height) {
 static float* refreshRates(uint32_t* count) { *count = 0; return NULL; }
 static float refreshRate(void) { return state.frame.snapshot.frequency; }
 static bool setRefreshRate(float rate) { (void) rate; return false; }
-static void getFoveation(FoveationLevel* level, bool* dynamic) {
+static void getFoveation(FoveationLevel* level, bool* dynamic, FoveationMode* mode) {
   *level = state.foveationLevel;
   *dynamic = state.foveationDynamic;
+  *mode = state.foveationMode;
 }
 // The runtime never adjusts the level, so a dynamic request is recorded but changes nothing.
-static bool setFoveation(FoveationLevel level, bool dynamic) {
+static bool setFoveation(FoveationLevel level, bool dynamic, FoveationMode mode) {
   uint32_t texel[2];
   if (level != FOVEATION_NONE && !lovrGraphicsGetFoveationTexelSize(texel)) return false;
   state.foveationLevel = level;
   state.foveationDynamic = level != FOVEATION_NONE && dynamic;
+  state.foveationMode = level != FOVEATION_NONE ? mode : FOVEATION_FIXED;
   return true;
 }
 static bool getFoveationOverlay(void) { return state.foveationOverlay; }
@@ -925,15 +942,6 @@ static bool pose(Device device, float* position, float* orientation) {
   memcpy(position, state.frame.snapshot.head.position, 3 * sizeof(float));
   memcpy(orientation, state.frame.snapshot.head.orientation, 4 * sizeof(float));
   return true;
-}
-static bool handPose(Side side, HandPose type, float* position, float* orientation) {
-  memset(position, 0, 3 * sizeof(float));
-  quat_identity(orientation);
-  if ((side != SIDE_LEFT && side != SIDE_RIGHT) || (type != HAND_GRIP && type != HAND_POINT)) return false;
-  Device device = type == HAND_GRIP
-    ? (side == SIDE_LEFT ? DEVICE_HAND_LEFT_GRIP : DEVICE_HAND_RIGHT_GRIP)
-    : (side == SIDE_LEFT ? DEVICE_HAND_LEFT_POINT : DEVICE_HAND_RIGHT_POINT);
-  return pose(device, position, orientation);
 }
 static bool viewPose(uint32_t view, float* position, float* orientation) {
   memset(position, 0, 3 * sizeof(float));
@@ -1140,7 +1148,7 @@ static bool prepareFoveation(Texture** foveation) {
   if (!state.scene.foveationMap) return false;
   HmdVector2_t gaze[2] = { 0 };
   struct VR_IVRSystem_FnTable* system = state.frame.system;
-  bool tracked = system && system->GetEyeTrackedFoveationCenter && system->GetEyeTrackedFoveationCenter(&gaze[0], &gaze[1]);
+  bool tracked = state.foveationMode == FOVEATION_EYE_TRACKED && system && system->GetEyeTrackedFoveationCenter && system->GetEyeTrackedFoveationCenter(&gaze[0], &gaze[1]);
   uint8_t* texels = lovrImageGetLayerData(state.scene.foveationMap, 0, 0);
   size_t stride = (size_t) size[0] * size[1] * OPENVR_FOVEATION_TEXEL_BYTES;
   for (unsigned eye = 0; eye < 2; eye++) {
@@ -1156,6 +1164,16 @@ static bool prepareFoveation(Texture** foveation) {
   }
   state.scene.overlaid = state.foveationOverlay;
   *foveation = state.scene.foveation;
+  return true;
+}
+static bool foveationTexture(Texture** texture) {
+  *texture = NULL;
+  bool ready;
+  if (state.foveationLevel == FOVEATION_NONE) return true;
+  if (!acquireScene(&ready)) return false;
+  if (!ready) return true;
+  if (!state.scene.prepared) return prepareFoveation(texture);
+  *texture = state.scene.foveation;
   return true;
 }
 static bool scenePass(Pass** pass) {
@@ -1360,7 +1378,7 @@ const HeadsetOps lovrHeadsetOpenVROps = {
   .HeadsetGetDriver = driver,
   .HeadsetGetFeatures = features,
   .HeadsetGetLayerLimit = limit,
-  .HeadsetIsSeated = seated,
+  .HeadsetGetOrigin = headsetOrigin,
   .HeadsetGetRecenterStatus = getRecenterStatus,
   .HeadsetGetRecenterSpace = recenterSpace,
   .HeadsetRecenter = recenter,
@@ -1393,7 +1411,6 @@ const HeadsetOps lovrHeadsetOpenVROps = {
   .HeadsetGetClipDistance = getClip,
   .HeadsetSetClipDistance = setClip,
   .HeadsetGetBoundsDimensions = bounds,
-  .HeadsetGetHandPose = handPose,
   .HeadsetGetPose = pose,
   .HeadsetGetVelocity = velocity,
   .HeadsetIsDown = down,
@@ -1411,6 +1428,7 @@ const HeadsetOps lovrHeadsetOpenVROps = {
   .HeadsetGetLayers = getLayers,
   .HeadsetSetLayers = setLayers,
   .HeadsetGetTexture = sceneTexture,
+  .HeadsetGetFoveationTexture = foveationTexture,
   .HeadsetGetPass = scenePass,
   .HeadsetSubmit = submit,
   .HeadsetSetPose = setDevicePose,

@@ -209,8 +209,9 @@ void* _luax_checktype(lua_State* L, int index, int type) {
 
 int luax_typeerror(lua_State* L, int index, const char* expected) {
   const char* name;
-  if (luaL_getmetafield(L, index, "__name") == LUA_TSTRING) {
-    name = lua_tostring(L, -1);
+  if (lua_type(L, index) == LUA_TUSERDATA) {
+    Object* object = lua_touserdata(L, index);
+    name = lovrTypeInfo[object->type].name;
   } else if (lua_type(L, index) == LUA_TLIGHTUSERDATA) {
     name = "light userdata";
   } else {
@@ -261,6 +262,14 @@ void _luax_pushtype(lua_State* L, int type, void* pointer) {
 
   // Allocate userdata
 #ifdef LOVR_USE_LUAU
+  lua_getuserdatametatable(L, type);
+  if (lua_isnil(L, -1)) { // TODO could maybe give it an empty metatable that registertype could fill in
+    lua_remove(L, -2);
+    return;
+  } else {
+    lua_pop(L, 1);
+  }
+
   Object* object = (Object*) lua_newuserdatataggedwithmetatable(L, sizeof(Object), type);
 #else
   Object* object = (Object*) lua_newuserdata(L, sizeof(Object));

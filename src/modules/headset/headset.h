@@ -10,6 +10,7 @@
 // headset module plus three stack arrays in lovrHeadsetSubmit and l_lovrHeadsetSetLayers.
 #define MAX_LAYERS 64
 
+struct Mesh;
 struct Model;
 struct ModelData;
 struct Texture;
@@ -29,21 +30,29 @@ typedef enum {
   HEADSET_BACKEND_AUTO
 } HeadsetBackend;
 
+typedef enum {
+  ORIGIN_LOCAL,
+  ORIGIN_FLOOR,
+  ORIGIN_BOUNDS,
+  ORIGIN_WORLD,
+  MAX_ORIGINS
+} HeadsetOrigin;
+
 typedef struct {
   HeadsetBackend backend;
   bool connect;
   bool connectConfigured;
-  float supersample;
-  bool dynamicResolution;
   bool debug;
-  bool seated;
-  bool mask;
   bool stencil;
   bool antialias;
   bool hdr;
+  float supersample;
+  bool dynamicResolution;
+  bool compressedFoveation;
   bool submitDepth;
   bool overlay;
   uint32_t overlayOrder;
+  HeadsetOrigin origin;
   ControllerSkeletonMode controllerSkeleton;
   uint32_t extensionCount;
   char* extensions;
@@ -58,6 +67,8 @@ typedef struct {
   bool depthSubmission;
   bool equirectBackground;
   bool eyeTracking;
+  bool foveation;
+  bool foveationEyeTracked;
   bool handModel;
   bool handTracking;
   bool handTrackingElbow;
@@ -107,6 +118,11 @@ typedef struct {
 } HeadsetFrameTiming;
 
 typedef enum {
+  FOVEATION_FIXED,
+  FOVEATION_EYE_TRACKED
+} FoveationMode;
+
+typedef enum {
   PASSTHROUGH_OPAQUE,
   PASSTHROUGH_BLEND,
   PASSTHROUGH_ADD,
@@ -115,34 +131,20 @@ typedef enum {
 } PassthroughMode;
 
 typedef enum {
-  SIDE_LEFT,
-  SIDE_RIGHT
-} Side;
-
-typedef enum {
-  HAND_GRIP,
-  HAND_POINT,
-  HAND_PINCH,
-  HAND_POKE,
-  HAND_PALM,
-  MAX_HAND_POSES
-} HandPose;
-
-typedef enum {
   DEVICE_HEAD,
   DEVICE_FLOOR,
   DEVICE_HAND_LEFT,
   DEVICE_HAND_RIGHT,
-  DEVICE_HAND_LEFT_GRIP, // Deprecated
-  DEVICE_HAND_RIGHT_GRIP, // Deprecated
-  DEVICE_HAND_LEFT_POINT, // Deprecated
-  DEVICE_HAND_RIGHT_POINT, // Deprecated
-  DEVICE_HAND_LEFT_PINCH, // Deprecated
-  DEVICE_HAND_RIGHT_PINCH, // Deprecated
-  DEVICE_HAND_LEFT_POKE, // Deprecated
-  DEVICE_HAND_RIGHT_POKE, // Deprecated
-  DEVICE_HAND_LEFT_PALM, // Deprecated
-  DEVICE_HAND_RIGHT_PALM, // Deprecated
+  DEVICE_HAND_LEFT_GRIP,
+  DEVICE_HAND_RIGHT_GRIP,
+  DEVICE_HAND_LEFT_POINT,
+  DEVICE_HAND_RIGHT_POINT,
+  DEVICE_HAND_LEFT_PINCH,
+  DEVICE_HAND_RIGHT_PINCH,
+  DEVICE_HAND_LEFT_POKE,
+  DEVICE_HAND_RIGHT_POKE,
+  DEVICE_HAND_LEFT_PALM,
+  DEVICE_HAND_RIGHT_PALM,
   DEVICE_ELBOW_LEFT,
   DEVICE_ELBOW_RIGHT,
   DEVICE_SHOULDER_LEFT,
@@ -212,8 +214,10 @@ bool lovrHeadsetIsConnected(void);
 const char* lovrHeadsetGetName(void);
 const char* lovrHeadsetGetDriver(void);
 void lovrHeadsetGetFeatures(HeadsetFeatures* features);
+HeadsetOrigin lovrHeadsetGetOrigin(void);
+bool lovrHeadsetGetOriginPose(HeadsetOrigin origin, float position[3], float orientation[4]);
+bool lovrHeadsetGetWorldKey(uint8_t id[16]);
 uint32_t lovrHeadsetGetLayerLimit(void);
-bool lovrHeadsetIsSeated(void);
 HeadsetRecenterStatus lovrHeadsetGetRecenterStatus(void);
 const char* lovrHeadsetGetRecenterSpace(void);
 bool lovrHeadsetRecenter(void);
@@ -231,8 +235,10 @@ void lovrHeadsetGetDisplayDimensions(uint32_t* width, uint32_t* height);
 float* lovrHeadsetGetRefreshRates(uint32_t* count);
 float lovrHeadsetGetRefreshRate(void);
 bool lovrHeadsetSetRefreshRate(float refreshRate);
-void lovrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic);
-bool lovrHeadsetSetFoveation(FoveationLevel level, bool dynamic);
+void lovrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic, FoveationMode* mode);
+bool lovrHeadsetSetFoveation(FoveationLevel level, bool dynamic, FoveationMode mode);
+const float* lovrHeadsetGetFoveationOffsets(void);
+bool lovrHeadsetGetMask(struct Mesh** mesh);
 bool lovrHeadsetGetFrameTiming(HeadsetFrameTiming* timing);
 bool lovrHeadsetGetFoveationOverlay(void);
 bool lovrHeadsetSetFoveationOverlay(bool enabled);
@@ -246,7 +252,6 @@ bool lovrHeadsetGetViewAngles(uint32_t view, float* left, float* right, float* u
 void lovrHeadsetGetClipDistance(float* clipNear, float* clipFar);
 void lovrHeadsetSetClipDistance(float clipNear, float clipFar);
 void lovrHeadsetGetBoundsDimensions(float* width, float* depth);
-bool lovrHeadsetGetHandPose(Side side, HandPose type, float* position, float* orientation);
 bool lovrHeadsetGetPose(Device device, float* position, float* orientation);
 bool lovrHeadsetGetVelocity(Device device, float* velocity, float* angularVelocity);
 bool lovrHeadsetIsDown(Device device, DeviceButton button, bool* down, bool* changed);
@@ -264,6 +269,8 @@ struct Texture* lovrHeadsetSetBackground(uint32_t width, uint32_t height, uint32
 Layer** lovrHeadsetGetLayers(uint32_t* count, bool* main);
 bool lovrHeadsetSetLayers(Layer** layers, uint32_t count, bool main);
 bool lovrHeadsetGetTexture(struct Texture** texture);
+bool lovrHeadsetGetDepthTexture(struct Texture** texture);
+bool lovrHeadsetGetFoveationTexture(struct Texture** texture);
 bool lovrHeadsetGetPass(struct Pass** pass);
 bool lovrHeadsetSubmit(void);
 void lovrHeadsetSetPose(Device device, float* position, float* orientation);

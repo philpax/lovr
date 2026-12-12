@@ -49,6 +49,7 @@ typedef struct {
   bool depthClamp;
   bool depthResolve;
   bool raytracing;
+  bool foveation;
   bool shaderDrawParameters;
   bool indirectDrawFirstInstance;
   bool packedBuffers;
@@ -105,6 +106,7 @@ typedef struct {
   uint64_t textureMemory;
   uint64_t memoryBudget;
   uint64_t memoryUsage;
+  uint32_t pipelines;
 } GraphicsStats;
 
 enum {
@@ -359,7 +361,6 @@ typedef enum {
 
 typedef struct {
   ShaderStage stage;
-  struct Blob* blob;
   const void* code;
   size_t size;
 } ShaderSource;
@@ -630,6 +631,7 @@ typedef struct {
   // A stereo canvas renders the second view into these instead of a second layer of the first color texture.
   Texture* stereo;
   Texture* stereoFoveation;
+  bool readonlyDepth;
   uint32_t depthFormat;
   uint32_t samples;
 } Canvas;
@@ -753,7 +755,7 @@ void lovrPassSetBlendState(Pass* pass, uint32_t index, bool enable, BlendState c
 void lovrPassSetColor(Pass* pass, float color[4]);
 void lovrPassSetColorWrite(Pass* pass, uint32_t index, bool r, bool g, bool b, bool a);
 void lovrPassSetDepthTest(Pass* pass, CompareMode test);
-void lovrPassSetDepthWrite(Pass* pass, bool write);
+bool lovrPassSetDepthWrite(Pass* pass, bool write);
 void lovrPassSetDepthOffset(Pass* pass, float offset, float sloped);
 void lovrPassSetDepthClamp(Pass* pass, bool clamp);
 void lovrPassSetFaceCull(Pass* pass, CullMode mode);
@@ -780,7 +782,7 @@ bool lovrPassPoints(Pass* pass, uint32_t count, float** vertices);
 bool lovrPassLine(Pass* pass, uint32_t count, float** vertices);
 bool lovrPassPolygon(Pass* pass, uint32_t count, float** vertices);
 bool lovrPassPlane(Pass* pass, float* transform, DrawStyle style, uint32_t cols, uint32_t rows);
-bool lovrPassRoundrect(Pass* pass, float* transform, float radius, uint32_t segments);
+bool lovrPassRoundrect(Pass* pass, float* transform, float radius[4], uint32_t segments);
 bool lovrPassBox(Pass* pass, float* transform, DrawStyle style);
 bool lovrPassCircle(Pass* pass, float* transform, DrawStyle style, float angle1, float angle2, uint32_t segments);
 bool lovrPassSphere(Pass* pass, float* transform, uint32_t segmentsH, uint32_t segmentsV);

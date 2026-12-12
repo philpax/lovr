@@ -19,6 +19,11 @@ function(configure_native_test target)
   add_dependencies(headset_native_tests ${target})
 endfunction()
 
+# The vendored font parser has a variable that only its assertions use.
+if(NOT MSVC)
+  set_source_files_properties(../../src/lib/stb/stb_truetype.c PROPERTIES COMPILE_OPTIONS -Wno-unused-variable)
+endif()
+
 add_executable(runtime_paths_tests runtime_paths.c ../../src/modules/headset/runtime_paths.c ../../src/util.c)
 target_include_directories(runtime_paths_tests PRIVATE ../../src ../../src/modules)
 configure_native_test(runtime_paths_tests)
@@ -143,7 +148,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(headset_openxr_connect_tests PRIVATE -Wl,--gc-sections)
   target_link_libraries(headset_openxr_connect_tests PRIVATE m pthread)
   foreach(case IN ITEMS no-overlay probe cleanup-retry failures bindings-retry matching-manifest
-      stage-selection stage-fallback recenter-status recenter-stage recenter-invalidation recenter-failures)
+      stage-selection stage-fallback origin-selection recenter-status recenter-stage recenter-invalidation recenter-failures)
     add_test(NAME headset.openxr.connect.${case} COMMAND headset_openxr_connect_tests --case openxr.connect.${case})
     set_tests_properties(headset.openxr.connect.${case} PROPERTIES LABELS headset)
   endforeach()

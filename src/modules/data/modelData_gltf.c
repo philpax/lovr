@@ -48,6 +48,17 @@ typedef struct {
 } gltfBufferView;
 
 typedef struct {
+  uint32_t count;
+  ComponentType indexType;
+  uint32_t indexBufferView;
+  uint32_t indexOffset;
+  uint32_t valueBufferView;
+  uint32_t valueOffset;
+  char* indices;
+  char* values;
+} gltfSparseAccessor;
+
+typedef struct {
   char* data;
   size_t stride;
   uint32_t bufferView;
@@ -61,6 +72,7 @@ typedef struct {
   bool hasMax;
   float min[4];
   float max[4];
+  gltfSparseAccessor sparse;
 } gltfAccessor;
 
 typedef struct {
@@ -84,7 +96,6 @@ typedef struct {
 } gltfScene;
 
 typedef struct {
-  atomic_uint done;
   Image* result;
   gltfImage* image;
   gltfBufferView* buffers;
@@ -216,7 +227,6 @@ static void loadImage(void* arg) {
       void* data = decodeBase64(ctx->image->uri.data, ctx->image->uri.length, &size);
       if (!data) {
         ctx->error = lovrStrdup("Could not decode base64 image");
-        atomic_store(&ctx->done, 1);
         return;
       }
       blob = lovrBlobCreate(data, size, NULL);
@@ -226,7 +236,6 @@ static void loadImage(void* arg) {
 
       if (path[0] == '/') {
         ctx->error = lovrStrdup("Absolute paths in models are not supported");
-        atomic_store(&ctx->done, 1);
         return;
       }
 
@@ -258,7 +267,6 @@ static void loadImage(void* arg) {
         memcpy(ctx->error, message, messageLength);
         memcpy(ctx->error + messageLength, path, length);
         ctx->error[messageLength + length + 1] = '\0';
-        atomic_store(&ctx->done, 1);
         return;
       }
 
@@ -268,11 +276,9 @@ static void loadImage(void* arg) {
     ctx->result = lovrImageCreateFromFile(blob);
     lovrRelease(blob, lovrBlobDestroy);
   }
-
-  atomic_store(&ctx->done, 1);
 }
 
-static void startImageJob(ModelData* model, ImageJob* jobs, uint32_t index, gltfBufferView* buffers, gltfImage* images, ModelDataIO* io, char* basePath) {
+static void startImageJob(ModelData* model, ImageJob* jobs, atomic_uint* count, uint32_t index, gltfBufferView* buffers, gltfImage* images, ModelDataIO* io, char* basePath) {
   if (jobs[index].image) {
     return;
   }
@@ -282,9 +288,8 @@ static void startImageJob(ModelData* model, ImageJob* jobs, uint32_t index, gltf
   jobs[index].basePath = basePath;
   jobs[index].io = io;
 
-  if (!job_start(loadImage, &jobs[index])) {
+  if (!job_start(loadImage, &jobs[index], count)) {
     loadImage(&jobs[index]);
-    jobs[index].done = 1;
   }
 }
 
@@ -299,13 +304,97 @@ static uint32_t typeSizes[] = {
   [SN10x3] = 4
 };
 
-void copyAttribute(void* destination, gltfAccessor* accessor, ComponentType type, uint32_t components, bool normalized, size_t offset, size_t stride, uint32_t count, uint8_t clear) {
+static void copyAttribute(char* dst, char* src, gltfAccessor* accessor, ComponentType type, uint32_t components, bool normalized) {
+  if (accessor->type == type && accessor->components >= components) {
+    memcpy(dst, src, components * typeSizes[type]);
+  } else if (type == F32) {
+    if (accessor->type == U8 && accessor->normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((float*) dst)[j] = ((uint8_t*) src)[j] / 255.f;
+      }
+    } else if (accessor->type == U16 && accessor->normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((float*) dst)[j] = ((uint16_t*) src)[j] / 65535.f;
+      }
+    } else {
+      lovrUnreachable();
+    }
+  } else if (type == U8) {
+    if (accessor->type == U16 && accessor->normalized && normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((uint8_t*) dst)[j] = ((uint16_t*) src)[j] >> 8;
+      }
+      if (components == 4 && accessor->components == 3) {
+        ((uint8_t*) dst)[3] = 255;
+      }
+    } else if (accessor->type == U16 && !accessor->normalized && !normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((uint8_t*) dst)[j] = (uint8_t) ((uint16_t*) src)[j];
+      }
+    } else if (accessor->type == I16 && !accessor->normalized && !normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((uint8_t*) dst)[j] = (uint8_t) ((int16_t*) src)[j];
+      }
+    } else if (accessor->type == F32 && normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((uint8_t*) dst)[j] = ((float*) src)[j] * 255.f + .5f;
+      }
+      if (components == 4 && accessor->components == 3) {
+        ((uint8_t*) dst)[3] = 255;
+      }
+    } else {
+      lovrUnreachable();
+    }
+  } else if (type == U16) {
+    if (accessor->type == U8 && !accessor->normalized && !normalized) {
+      *((uint16_t*) dst) = *(uint8_t*) src;
+    } else if (accessor->type == U8 && accessor->normalized && normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((uint16_t*) dst)[j] = ((uint16_t) ((uint8_t*) src)[j]) * 257; // Yes, 257
+      }
+    } else if (accessor->type == F32 && normalized) {
+      for (uint32_t j = 0; j < components; j++) {
+        ((uint16_t*) dst)[j] = (uint16_t) (((float*) src)[j] * 65535.f + .5f);
+      }
+    } else {
+      lovrUnreachable();
+    }
+  } else if (type == U32 && components == 1 && !normalized && !accessor->normalized) {
+    if (accessor->type == U8) {
+      *((uint32_t*) dst) = *(uint8_t*) src;
+    } else if (accessor->type == U16) {
+      *((uint32_t*) dst) = *(uint16_t*) src;
+    } else {
+      lovrUnreachable();
+    }
+  } else if (type == SN10x3) {
+    if (accessor->type == F32) {
+      float x = ((float*) src)[0];
+      float y = ((float*) src)[1];
+      float z = ((float*) src)[2];
+      float w = accessor->components == 4 ? ((float*) src)[3] : 0.f;
+      *(uint32_t*) dst =
+        ((((uint32_t) (int32_t) (x * 511.f)) & 0x3ff) <<  0) |
+        ((((uint32_t) (int32_t) (y * 511.f)) & 0x3ff) << 10) |
+        ((((uint32_t) (int32_t) (z * 511.f)) & 0x3ff) << 20) |
+        ((((uint32_t) (int32_t) (w * 2.f)) & 0x003) << 30);
+    } else {
+      lovrUnreachable();
+    }
+  } else {
+    lovrUnreachable();
+  }
+}
+
+static void copyAccessor(void* destination, gltfAccessor* accessor, ComponentType type, uint32_t components, bool normalized, size_t offset, size_t stride, uint32_t count, uint8_t clear) {
   char* src = accessor ? accessor->data : NULL;
   size_t size = components * typeSizes[type];
   size_t srcStride = accessor && accessor->stride ? accessor->stride : size;
   char* dst = (char*) destination + offset;
 
   if (!src) {
+    if (accessor) clear = 0; // Sparse accessors always clear to zero if the bufferView is missing
+
     if (stride == size) {
       memset(dst, clear, count * size);
     } else {
@@ -313,112 +402,27 @@ void copyAttribute(void* destination, gltfAccessor* accessor, ComponentType type
         memset(dst, clear, size);
       }
     }
-  } else if (accessor->type == type && accessor->components == components && accessor->normalized == normalized && srcStride == stride && stride == size) {
-    memcpy(dst, src, count * stride);
-  } else if (accessor->type == type && accessor->components >= components) {
-    for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-      memcpy(dst, src, size);
-    }
-  } else if (type == F32) {
-    if (accessor->type == U8 && accessor->normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((float*) dst)[j] = ((uint8_t*) src)[j] / 255.f;
-        }
-      }
-    } else if (accessor->type == U16 && accessor->normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((float*) dst)[j] = ((uint16_t*) src)[j] / 65535.f;
-        }
-      }
-    } else {
-      lovrUnreachable();
-    }
-  } else if (type == U8) {
-    if (accessor->type == U16 && accessor->normalized && normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((uint8_t*) dst)[j] = ((uint16_t*) src)[j] >> 8;
-        }
-        if (components == 4 && accessor->components == 3) {
-          ((uint8_t*) dst)[3] = 255;
-        }
-      }
-    } else if (accessor->type == U16 && !accessor->normalized && !normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((uint8_t*) dst)[j] = (uint8_t) ((uint16_t*) src)[j];
-        }
-      }
-    } else if (accessor->type == I16 && !accessor->normalized && !normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((uint8_t*) dst)[j] = (uint8_t) ((int16_t*) src)[j];
-        }
-      }
-    } else if (accessor->type == F32 && normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((uint8_t*) dst)[j] = ((float*) src)[j] * 255.f + .5f;
-        }
-        if (components == 4 && accessor->components == 3) {
-          ((uint8_t*) dst)[3] = 255;
-        }
-      }
-    } else {
-      lovrUnreachable();
-    }
-  } else if (type == U16) {
-    if (accessor->type == U8 && !accessor->normalized && !normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        *((uint16_t*) dst) = *(uint8_t*) src;
-      }
-    } else if (accessor->type == U8 && accessor->normalized && normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((uint16_t*) dst)[j] = ((uint16_t) ((uint8_t*) src)[j]) * 257; // Yes, 257
-        }
-      }
-    } else if (accessor->type == F32 && normalized) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        for (uint32_t j = 0; j < components; j++) {
-          ((uint16_t*) dst)[j] = (uint16_t) (((float*) src)[j] * 65535.f + .5f);
-        }
-      }
-    } else {
-      lovrUnreachable();
-    }
-  } else if (type == U32 && components == 1 && !normalized && !accessor->normalized) {
-    if (accessor->type == U8) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        *((uint32_t*) dst) = *(uint8_t*) src;
-      }
-    } else if (accessor->type == U16) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        *((uint32_t*) dst) = *(uint16_t*) src;
-      }
-    } else {
-      lovrUnreachable();
-    }
-  } else if (type == SN10x3) {
-    if (accessor->type == F32) {
-      for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
-        float x = ((float*) src)[0];
-        float y = ((float*) src)[1];
-        float z = ((float*) src)[2];
-        float w = accessor->components == 4 ? ((float*) src)[3] : 0.f;
-        *(uint32_t*) dst =
-          ((((uint32_t) (int32_t) (x * 511.f)) & 0x3ff) <<  0) |
-          ((((uint32_t) (int32_t) (y * 511.f)) & 0x3ff) << 10) |
-          ((((uint32_t) (int32_t) (z * 511.f)) & 0x3ff) << 20) |
-          ((((uint32_t) (int32_t) (w * 2.f)) & 0x003) << 30);
-      }
-    } else {
-      lovrUnreachable();
-    }
   } else {
-    lovrUnreachable();
+    for (uint32_t i = 0; i < count; i++, src += srcStride, dst += stride) {
+      copyAttribute(dst, src, accessor, type, components, normalized);
+    }
+  }
+
+  if (accessor && accessor->sparse.count > 0) {
+    dst = (char*) destination + offset;
+    src = accessor->sparse.values;
+
+    for (uint32_t i = 0; i < accessor->sparse.count; i++, src += srcStride) {
+      uint32_t index;
+      switch (accessor->sparse.indexType) {
+        case U8: index = ((uint8_t*) accessor->sparse.indices)[i]; break;
+        case U16: index = ((uint16_t*) accessor->sparse.indices)[i]; break;
+        case U32: index = ((uint32_t*) accessor->sparse.indices)[i]; break;
+        default: break;
+      }
+
+      copyAttribute(dst + index * stride, src, accessor, type, components, normalized);
+    }
   }
 }
 
@@ -517,6 +521,7 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
   gltfAnimationSampler* animationSamplers = NULL;
   gltfImage* images = NULL;
   ImageJob* imageJobs = NULL;
+  atomic_uint imageJobCount = 0;
   gltfTexture* textures = NULL;
   uint32_t* meshVertexCounts = NULL;
   gltfScene* scenes = NULL;
@@ -533,6 +538,7 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
       accessors = lovrCalloc(token->size * sizeof(gltfAccessor));
       gltfAccessor* accessor = accessors;
       for (int i = (token++)->size; i > 0; i--, accessor++) {
+        accessor->bufferView = ~0u;
         for (int k = (token++)->size; k > 0; k--) {
           gltfString key = NOM_STR(json, token);
           if (STR_EQ(key, "bufferView")) { accessor->bufferView = NOM_U32(json, token); }
@@ -568,6 +574,36 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
             accessor->hasMax = true;
             for (int j = 0; j < n && j < 4; j++) {
               accessor->max[j] = NOM_FLOAT(json, token);
+            }
+          } else if (STR_EQ(key, "sparse")) {
+            for (int k2 = (token++)->size; k2 > 0; k2--) {
+              gltfString key = NOM_STR(json, token);
+              if (STR_EQ(key, "count")) accessor->sparse.count = NOM_U32(json, token);
+              else if (STR_EQ(key, "indices")) {
+                for (int k3 = (token++)->size; k3 > 0; k3--) {
+                  gltfString key = NOM_STR(json, token);
+                  if (STR_EQ(key, "bufferView")) accessor->sparse.indexBufferView = NOM_U32(json, token);
+                  else if (STR_EQ(key, "offset")) accessor->sparse.indexOffset = NOM_U32(json, token);
+                  else if (STR_EQ(key, "componentType")) {
+                    switch (NOM_U32(json, token)) {
+                      case 5121: accessor->sparse.indexType = U8; break;
+                      case 5123: accessor->sparse.indexType = U16; break;
+                      case 5125: accessor->sparse.indexType = U32; break;
+                      default: lovrUnreachable();
+                    }
+                  }
+                  else token = NOM(token);
+                }
+              } else if (STR_EQ(key, "values")) {
+                for (int k3 = (token++)->size; k3 > 0; k3--) {
+                  gltfString key = NOM_STR(json, token);
+                  if (STR_EQ(key, "bufferView")) accessor->sparse.valueBufferView = NOM_U32(json, token);
+                  else if (STR_EQ(key, "offset")) accessor->sparse.valueOffset = NOM_U32(json, token);
+                  else token = NOM(token);
+                }
+              } else {
+                token = NOM(token);
+              }
             }
           } else {
             token = NOM(token);
@@ -664,7 +700,7 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
           } else if (STR_EQ(key, "extensions")) {
             for (int k2 = (token++)->size; k2 > 0; k2--) {
               gltfString key = NOM_STR(json, token);
-              if (STR_EQ(key, "KHR_texture_basisu")) {
+              if (STR_EQ(key, "KHR_texture_basisu") || STR_EQ(key, "EXT_texture_astc")) {
                 for (int k3 = (token++)->size; k3 > 0; k3--) {
                   gltfString key = NOM_STR(json, token);
                   if (STR_EQ(key, "source")) {
@@ -918,9 +954,13 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
   if (info.accessors) {
     for (int i = 0; i < info.accessors->size; i++) {
       gltfAccessor* accessor = &accessors[i];
-      gltfBufferView* buffer = &buffers[accessor->bufferView];
-      accessors[i].data = buffer->data + accessor->offset;
-      accessors[i].stride = buffer->stride ? buffer->stride : (typeSizes[accessor->type] * accessor->components);
+      gltfBufferView* buffer = accessor->bufferView == ~0u ? NULL : &buffers[accessor->bufferView];
+      accessor->data = buffer ? buffer->data + accessor->offset : NULL;
+      accessor->stride = buffer && buffer->stride ? buffer->stride : (typeSizes[accessor->type] * accessor->components);
+      if (accessor->sparse.count > 0) {
+        accessor->sparse.indices = buffers[accessor->sparse.indexBufferView].data + accessor->sparse.indexOffset;
+        accessor->sparse.values = buffers[accessor->sparse.valueBufferView].data + accessor->sparse.valueOffset;
+      }
     }
   }
 
@@ -949,13 +989,13 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
 
                 gltfAccessor* times = &accessors[sampler->input];
                 channel->times = keyframeData;
-                copyAttribute(keyframeData, times, F32, 1, false, 0, 4, times->count, 0);
+                copyAccessor(keyframeData, times, F32, 1, false, 0, 4, times->count, 0);
                 animation->duration = MAX(animation->duration, channel->times[times->count - 1]);
                 keyframeData += times->count;
 
                 gltfAccessor* values = &accessors[sampler->output];
                 channel->data = keyframeData;
-                copyAttribute(keyframeData, values, F32, values->components, false, 0, values->components * 4, values->count, 0);
+                copyAccessor(keyframeData, values, F32, values->components, false, 0, values->components * 4, values->count, 0);
                 keyframeData += values->count * values->components;
 
                 channel->smoothing = sampler->smoothing;
@@ -1015,7 +1055,7 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
               material->color[3] = NOM_FLOAT(json, token);
             } else if (STR_EQ(key, "baseColorTexture")) {
               token = nomTexture(json, token, material, &material->texture, textures);
-              startImageJob(model, imageJobs, material->texture, buffers, images, io, filename);
+              startImageJob(model, imageJobs, &imageJobCount, material->texture, buffers, images, io, filename);
               *root = '\0';
             } else if (STR_EQ(key, "metallicFactor")) {
               material->metalness = NOM_FLOAT(json, token);
@@ -1023,7 +1063,7 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
               material->roughness = NOM_FLOAT(json, token);
             } else if (STR_EQ(key, "metallicRoughnessTexture")) {
               token = nomTexture(json, token, material, &material->metalnessTexture, textures);
-              startImageJob(model, imageJobs, material->metalnessTexture, buffers, images, io, filename);
+              startImageJob(model, imageJobs, &imageJobCount, material->metalnessTexture, buffers, images, io, filename);
               material->roughnessTexture = material->metalnessTexture;
               *root = '\0';
             } else {
@@ -1032,15 +1072,15 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
           }
         } else if (STR_EQ(key, "normalTexture")) {
           token = nomTexture(json, token, material, &material->normalTexture, textures);
-          startImageJob(model, imageJobs, material->normalTexture, buffers, images, io, filename);
+          startImageJob(model, imageJobs, &imageJobCount, material->normalTexture, buffers, images, io, filename);
           *root = '\0';
         } else if (STR_EQ(key, "occlusionTexture")) {
           token = nomTexture(json, token, material, &material->occlusionTexture, textures);
-          startImageJob(model, imageJobs, material->occlusionTexture, buffers, images, io, filename);
+          startImageJob(model, imageJobs, &imageJobCount, material->occlusionTexture, buffers, images, io, filename);
           *root = '\0';
         } else if (STR_EQ(key, "emissiveTexture")) {
           token = nomTexture(json, token, material, &material->glowTexture, textures);
-          startImageJob(model, imageJobs, material->glowTexture, buffers, images, io, filename);
+          startImageJob(model, imageJobs, &imageJobCount, material->glowTexture, buffers, images, io, filename);
           *root = '\0';
         } else if (STR_EQ(key, "emissiveFactor")) {
           token++; // Enter array
@@ -1057,6 +1097,22 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
           memcpy(meta->chars, name.data, name.length);
           material->name = meta->chars;
           meta->chars += name.length + 1;
+        } else if (STR_EQ(key, "extensions")) {
+          for (int k2 = (token++)->size; k2 > 0; k2--) {
+            gltfString key = NOM_STR(json, token);
+            if (STR_EQ(key, "KHR_materials_emissive_strength")) {
+              for (int k3 = (token++)->size; k3 > 0; k3--) {
+                gltfString key = NOM_STR(json, token);
+                if (STR_EQ(key, "emissiveStrength")) {
+                  material->glow[3] = NOM_FLOAT(json, token);
+                } else {
+                  token = NOM(token);
+                }
+              }
+            } else {
+              token = NOM(token);
+            }
+          }
         } else {
           token = NOM(token);
         }
@@ -1145,9 +1201,9 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
                   uint32_t offset = mesh->vertexCount; // The vertex count so far
                   uint32_t stride = meshVertexCounts[mesh - meta->meshes]; // Total number of vertices in mesh
                   BlendData* blendData = model->blendData + mesh->blendDataOffset + index * stride + offset;
-                  copyAttribute(blendData, blendPositions, F32, 3, false, 0, sizeof(BlendData), count, 0);
-                  copyAttribute(blendData, blendNormals, F32, 3, false, 12, sizeof(BlendData), count, 0);
-                  copyAttribute(blendData, blendTangents, F32, 3, false, 24, sizeof(BlendData), count, 0);
+                  copyAccessor(blendData, blendPositions, F32, 3, false, 0, sizeof(BlendData), count, 0);
+                  copyAccessor(blendData, blendNormals, F32, 3, false, 12, sizeof(BlendData), count, 0);
+                  copyAccessor(blendData, blendTangents, F32, 3, false, 24, sizeof(BlendData), count, 0);
                   blendDataOffset += blendPositions->count;
                 }
               } else if (STR_EQ(key, "material")) {
@@ -1172,20 +1228,12 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
 
               uint32_t vertexCount = positions->count;
               ModelVertex* vertices = model->vertices + vertexOffset;
-              copyAttribute(vertices, positions, F32, 3, false, offsetof(ModelVertex, position), sizeof(ModelVertex), vertexCount, 0);
-#ifdef LOVR_WEBGPU
-              copyAttribute(vertices, normals, F32, 3, false, offsetof(ModelVertex, normal), sizeof(ModelVertex), vertexCount, 0);
-#else
-              copyAttribute(vertices, normals, SN10x3, 1, false, offsetof(ModelVertex, normal), sizeof(ModelVertex), vertexCount, 0);
-#endif
-              copyAttribute(vertices, uv1, F32, 2, false, offsetof(ModelVertex, uv), sizeof(ModelVertex), vertexCount, 0);
-              copyAttribute(vertices, uv2, U16, 2, true, offsetof(ModelVertex, uv2), sizeof(ModelVertex), vertexCount, 0);
-              copyAttribute(vertices, colors, U8, 4, true, offsetof(ModelVertex, color), sizeof(ModelVertex), vertexCount, 0xff);
-#ifdef LOVR_WEBGPU
-              copyAttribute(vertices, tangents, F32, 4, false, offsetof(ModelVertex, tangent), sizeof(ModelVertex), vertexCount, 0);
-#else
-              copyAttribute(vertices, tangents, SN10x3, 1, false, offsetof(ModelVertex, tangent), sizeof(ModelVertex), vertexCount, 0);
-#endif
+              copyAccessor(vertices, positions, F32, 3, false, offsetof(ModelVertex, position), sizeof(ModelVertex), vertexCount, 0);
+              copyAccessor(vertices, normals, SN10x3, 1, false, offsetof(ModelVertex, normal), sizeof(ModelVertex), vertexCount, 0);
+              copyAccessor(vertices, uv1, F32, 2, false, offsetof(ModelVertex, uv), sizeof(ModelVertex), vertexCount, 0);
+              copyAccessor(vertices, uv2, U16, 2, true, offsetof(ModelVertex, uv2), sizeof(ModelVertex), vertexCount, 0);
+              copyAccessor(vertices, colors, U8, 4, true, offsetof(ModelVertex, color), sizeof(ModelVertex), vertexCount, 0xff);
+              copyAccessor(vertices, tangents, SN10x3, 1, false, offsetof(ModelVertex, tangent), sizeof(ModelVertex), vertexCount, 0);
               mesh->vertexCount += vertexCount;
               vertexOffset += vertexCount;
 
@@ -1218,15 +1266,15 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
                 uint32_t indexCount = indices->count;
                 int type = meta->indexSize == 4 ? U32 : U16;
                 void* indexData = (char*) model->indices + (indexOffset * meta->indexSize);
-                copyAttribute(indexData, indices, type, 1, false, 0, meta->indexSize, indexCount, 0);
+                copyAccessor(indexData, indices, type, 1, false, 0, meta->indexSize, indexCount, 0);
                 mesh->indexCount += indexCount;
                 indexOffset += indexCount;
               }
 
               if (joints && weights) {
                 SkinData* skinData = model->skinData + skinDataOffset;
-                copyAttribute(skinData, joints, U8, 4, false, 0, sizeof(SkinData), vertexCount, 0);
-                copyAttribute(skinData, weights, U8, 4, true, 4, sizeof(SkinData), vertexCount, 0);
+                copyAccessor(skinData, joints, U8, 4, false, 0, sizeof(SkinData), vertexCount, 0);
+                copyAccessor(skinData, weights, U8, 4, true, 4, sizeof(SkinData), vertexCount, 0);
                 if (mesh->skinDataOffset == ~0u) mesh->skinDataOffset = skinDataOffset;
                 skinDataOffset += vertexCount;
               }
@@ -1349,6 +1397,7 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
         if (STR_EQ(key, "inverseBindMatrices")) {
           gltfAccessor* accessor = &accessors[NOM_U32(json, token)];
           skin->inverseBindMatrices = inverseBindMatrices;
+          lovrAssertGoto(fail, accessor->data, "Currently, inverseBindMatrices can not use sparse accessors");
           memcpy(skin->inverseBindMatrices, accessor->data, accessor->count * 16 * sizeof(float));
           inverseBindMatrices += accessor->count * 16;
         } else if (STR_EQ(key, "joints")) {
@@ -1408,23 +1457,22 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
     meta->rootNode = scenes[rootScene].node;
   }
 
+  while (atomic_load(&imageJobCount) > 0) {
+    job_spin();
+  }
+
   for (uint32_t i = 0; i < meta->imageCount; i++) {
     ImageJob* job = &imageJobs[i];
+    if (!job->image) continue;
 
-    if (job->image) {
-      while (!atomic_load(&job->done)) {
-        job_spin();
-      }
-
-      if (job->error) {
-        lovrSetError(job->error);
-        lovrFree(job->error);
-        job->error = NULL;
-        goto fail;
-      } else {
-        model->images[i] = job->result;
-        job->result = NULL;
-      }
+    if (job->error) {
+      lovrSetError(job->error);
+      lovrFree(job->error);
+      job->error = NULL;
+      goto fail;
+    } else {
+      model->images[i] = job->result;
+      job->result = NULL;
     }
   }
 
@@ -1449,13 +1497,12 @@ bool lovrModelDataInitGltf(ModelData** result, Blob* source, ModelDataIO* io) {
   return true;
 
 fail:
+  while (atomic_load(&imageJobCount) > 0) {
+    job_spin();
+  }
+
   for (uint32_t i = 0; i < meta->imageCount; i++) {
     ImageJob* job = &imageJobs[i];
-
-    while (!atomic_load(&job->done)) {
-      job_spin();
-    }
-
     lovrRelease(job->result, lovrImageDestroy);
     lovrFree(job->error);
   }

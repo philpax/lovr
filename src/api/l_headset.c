@@ -22,6 +22,14 @@ StringEntry lovrControllerSkeletonMode[] = {
   { 0 }
 };
 
+StringEntry lovrHeadsetOrigin[] = {
+  [ORIGIN_LOCAL] = ENTRY("local"),
+  [ORIGIN_FLOOR] = ENTRY("floor"),
+  [ORIGIN_BOUNDS] = ENTRY("bounds"),
+  [ORIGIN_WORLD] = ENTRY("world"),
+  { 0 }
+};
+
 StringEntry lovrFoveationLevel[] = {
   [FOVEATION_NONE] = ENTRY("none"),
   [FOVEATION_LOW] = ENTRY("low"),
@@ -30,25 +38,16 @@ StringEntry lovrFoveationLevel[] = {
   { 0 }
 };
 
+StringEntry lovrFoveationMode[] = {
+  [FOVEATION_FIXED] = ENTRY("fixed"),
+  [FOVEATION_EYE_TRACKED] = ENTRY("eyetracked"),
+  { 0 }
+};
+
 StringEntry lovrPassthroughMode[] = {
   [PASSTHROUGH_OPAQUE] = ENTRY("opaque"),
   [PASSTHROUGH_BLEND] = ENTRY("blend"),
   [PASSTHROUGH_ADD] = ENTRY("add"),
-  { 0 }
-};
-
-StringEntry lovrSide[] = {
-  [SIDE_LEFT] = ENTRY("left"),
-  [SIDE_RIGHT] = ENTRY("right"),
-  { 0 }
-};
-
-StringEntry lovrHandPose[] = {
-  [HAND_GRIP] = ENTRY("grip"),
-  [HAND_POINT] = ENTRY("point"),
-  [HAND_PINCH] = ENTRY("pinch"),
-  [HAND_POKE] = ENTRY("poke"),
-  [HAND_PALM] = ENTRY("palm"),
   { 0 }
 };
 
@@ -154,6 +153,8 @@ static int l_lovrHeadsetGetFeatures(lua_State* L) {
   lua_pushboolean(L, features.depthSubmission), lua_setfield(L, -2, "depthSubmission");
   lua_pushboolean(L, features.equirectBackground), lua_setfield(L, -2, "equirectBackground");
   lua_pushboolean(L, features.eyeTracking), lua_setfield(L, -2, "eyeTracking");
+  lua_pushboolean(L, features.foveation), lua_setfield(L, -2, "foveation");
+  lua_pushboolean(L, features.foveationEyeTracked), lua_setfield(L, -2, "foveationEyeTracked");
   lua_pushboolean(L, features.handModel), lua_setfield(L, -2, "handModel");
   lua_pushboolean(L, features.handTracking), lua_setfield(L, -2, "handTracking");
   lua_pushboolean(L, features.handTrackingElbow), lua_setfield(L, -2, "handTrackingElbow");
@@ -175,8 +176,46 @@ static int l_lovrHeadsetGetLayerLimit(lua_State* L) {
   return 1;
 }
 
-static int l_lovrHeadsetIsSeated(lua_State* L) {
-  lua_pushboolean(L, lovrHeadsetIsSeated());
+static int l_lovrHeadsetGetOrigin(lua_State* L) {
+  luax_pushenum(L, HeadsetOrigin, lovrHeadsetGetOrigin());
+  return 1;
+}
+
+static int l_lovrHeadsetGetOriginPose(lua_State* L) {
+  HeadsetOrigin origin = luax_checkenum(L, 1, HeadsetOrigin, NULL);
+  float position[3], orientation[4], angle, ax, ay, az;
+  if (lovrHeadsetGetOriginPose(origin, position, orientation)) {
+    quat_getAngleAxis(orientation, &angle, &ax, &ay, &az);
+    lua_pushnumber(L, position[0]);
+    lua_pushnumber(L, position[1]);
+    lua_pushnumber(L, position[2]);
+    lua_pushnumber(L, angle);
+    lua_pushnumber(L, ax);
+    lua_pushnumber(L, ay);
+    lua_pushnumber(L, az);
+  } else {
+    for (int i = 0; i < 7; i++) {
+      lua_pushnumber(L, 0.);
+    }
+  }
+  return 7;
+}
+
+static int l_lovrHeadsetGetWorldKey(lua_State* L) {
+  uint8_t id[16];
+  if (!lovrHeadsetGetWorldKey(id)) {
+    lua_pushnil(L);
+  } else {
+    luaL_Buffer buffer;
+    luaL_buffinit(L, &buffer);
+    for (int i = 0; i < 16; i++) {
+      for (int j = 0; j < 2; j++) {
+        uint8_t nibble = j == 0 ? (id[i] >> 4) : (id[i] & 0xf);
+        luaL_addchar(&buffer, nibble >= 0xa ? 'a' + nibble - 0xa : '0' + nibble);
+      }
+    }
+    luaL_pushresult(&buffer);
+  }
   return 1;
 }
 
@@ -308,21 +347,24 @@ static int l_lovrHeadsetGetRefreshRates(lua_State* L) {
 static int l_lovrHeadsetGetFoveation(lua_State* L) {
   FoveationLevel level;
   bool dynamic;
-  lovrHeadsetGetFoveation(&level, &dynamic);
+  FoveationMode mode;
+  lovrHeadsetGetFoveation(&level, &dynamic, &mode);
   luax_pushenum(L, FoveationLevel, level);
   lua_pushboolean(L, dynamic);
-  return 2;
+  luax_pushenum(L, FoveationMode, mode);
+  return 3;
 }
 
 static int l_lovrHeadsetSetFoveation(lua_State* L) {
   if (lua_isnoneornil(L, 1)) {
-    bool success = lovrHeadsetSetFoveation(FOVEATION_NONE, false);
+    bool success = lovrHeadsetSetFoveation(FOVEATION_NONE, false, FOVEATION_FIXED);
     lua_pushboolean(L, success);
     return 1;
   } else {
     FoveationLevel level = luax_checkenum(L, 1, FoveationLevel, NULL);
-    bool dynamic = lua_isnoneornil(L, -1) ? true : lua_toboolean(L, 2);
-    bool success = lovrHeadsetSetFoveation(level, dynamic);
+    bool dynamic = lua_isnoneornil(L, 2) ? true : lua_toboolean(L, 2);
+    FoveationMode mode = luax_checkenum(L, 3, FoveationMode, "eyetracked");
+    bool success = lovrHeadsetSetFoveation(level, dynamic, mode);
     lua_pushboolean(L, success);
     return 1;
   }
@@ -372,6 +414,13 @@ static int l_lovrHeadsetGetFoveationOverlay(lua_State* L) {
 static int l_lovrHeadsetSetFoveationOverlay(lua_State* L) {
   bool enabled = lua_toboolean(L, 1);
   lua_pushboolean(L, lovrHeadsetSetFoveationOverlay(enabled));
+  return 1;
+}
+
+static int l_lovrHeadsetGetMask(lua_State* L) {
+  Mesh* mesh;
+  luax_assert(L, lovrHeadsetGetMask(&mesh));
+  luax_pushtype(L, Mesh, mesh);
   return 1;
 }
 
@@ -501,64 +550,6 @@ static int l_lovrHeadsetIsTracked(lua_State* L) {
   float position[3], orientation[4];
   lua_pushboolean(L, luax_getpose(L, 1, position, orientation));
   return 1;
-}
-
-static int l_lovrHeadsetGetHandPosition(lua_State* L) {
-  float position[3], orientation[4];
-  Side side = luax_checkenum(L, 1, Side, NULL);
-  HandPose type = luax_checkenum(L, 2, HandPose, "grip");
-  if (lovrHeadsetGetHandPose(side, type, position, orientation)) {
-    lua_pushnumber(L, position[0]);
-    lua_pushnumber(L, position[1]);
-    lua_pushnumber(L, position[2]);
-  } else {
-    lua_pushnumber(L, 0.);
-    lua_pushnumber(L, 0.);
-    lua_pushnumber(L, 0.);
-  }
-  return 3;
-}
-
-static int l_lovrHeadsetGetHandOrientation(lua_State* L) {
-  float position[3], orientation[4];
-  Side side = luax_checkenum(L, 1, Side, NULL);
-  HandPose type = luax_checkenum(L, 2, HandPose, "grip");
-  if (lovrHeadsetGetHandPose(side, type, position, orientation)) {
-    float angle, ax, ay, az;
-    quat_getAngleAxis(orientation, &angle, &ax, &ay, &az);
-    lua_pushnumber(L, angle);
-    lua_pushnumber(L, ax);
-    lua_pushnumber(L, ay);
-    lua_pushnumber(L, az);
-  } else {
-    lua_pushnumber(L, 0.);
-    lua_pushnumber(L, 0.);
-    lua_pushnumber(L, 0.);
-    lua_pushnumber(L, 0.);
-  }
-  return 4;
-}
-
-static int l_lovrHeadsetGetHandPose(lua_State* L) {
-  float position[3], orientation[4];
-  Side side = luax_checkenum(L, 1, Side, NULL);
-  HandPose type = luax_checkenum(L, 2, HandPose, "grip");
-  if (lovrHeadsetGetHandPose(side, type, position, orientation)) {
-    float angle, ax, ay, az;
-    quat_getAngleAxis(orientation, &angle, &ax, &ay, &az);
-    lua_pushnumber(L, position[0]);
-    lua_pushnumber(L, position[1]);
-    lua_pushnumber(L, position[2]);
-    lua_pushnumber(L, angle);
-    lua_pushnumber(L, ax);
-    lua_pushnumber(L, ay);
-    lua_pushnumber(L, az);
-  } else {
-    for (int i = 0; i < 7; i++) {
-      lua_pushnumber(L, 0.);
-    }
-  }
-  return 7;
 }
 
 static int l_lovrHeadsetGetPose(lua_State* L) {
@@ -999,6 +990,22 @@ static int l_lovrHeadsetGetTexture(lua_State* L) {
   return 1;
 }
 
+static int l_lovrHeadsetGetDepthTexture(lua_State* L) {
+  Texture* texture = NULL;
+  bool success = lovrHeadsetGetDepthTexture(&texture);
+  luax_assert(L, success);
+  luax_pushtype(L, Texture, texture);
+  return 1;
+}
+
+static int l_lovrHeadsetGetFoveationTexture(lua_State* L) {
+  Texture* texture = NULL;
+  bool success = lovrHeadsetGetFoveationTexture(&texture);
+  luax_assert(L, success);
+  luax_pushtype(L, Texture, texture);
+  return 1;
+}
+
 static int l_lovrHeadsetGetPass(lua_State* L) {
   Pass* pass = NULL;
   bool success = lovrHeadsetGetPass(&pass);
@@ -1161,6 +1168,11 @@ static int l_lovrHeadsetGetHands(lua_State* L) {
 
 // Deprecated
 
+static int l_lovrHeadsetIsSeated(lua_State* L) {
+  lua_pushboolean(L, lovrHeadsetGetOrigin() == ORIGIN_LOCAL);
+  return 1;
+}
+
 static int l_lovrHeadsetGetDeltaTime(lua_State* L) {
   double dt = lovrHeadsetGetDeltaTime();
   lua_pushnumber(L, dt == 0. ? lovrTimerGetDelta() : dt);
@@ -1178,8 +1190,10 @@ static const luaL_Reg lovrHeadset[] = {
   { "getName", l_lovrHeadsetGetName },
   { "getDriver", l_lovrHeadsetGetDriver },
   { "getFeatures", l_lovrHeadsetGetFeatures },
+  { "getOrigin", l_lovrHeadsetGetOrigin },
+  { "getOriginPose", l_lovrHeadsetGetOriginPose },
+  { "getWorldKey", l_lovrHeadsetGetWorldKey },
   { "getLayerLimit", l_lovrHeadsetGetLayerLimit },
-  { "isSeated", l_lovrHeadsetIsSeated },
   { "getRecenterStatus", l_lovrHeadsetGetRecenterStatus },
   { "recenter", l_lovrHeadsetRecenter },
   { "start", l_lovrHeadsetStart },
@@ -1203,6 +1217,7 @@ static const luaL_Reg lovrHeadset[] = {
   { "getFrameTiming", l_lovrHeadsetGetFrameTiming },
   { "getFoveationOverlay", l_lovrHeadsetGetFoveationOverlay },
   { "setFoveationOverlay", l_lovrHeadsetSetFoveationOverlay },
+  { "getMask", l_lovrHeadsetGetMask },
   { "isHDR", l_lovrHeadsetIsHDR },
   { "getPassthrough", l_lovrHeadsetGetPassthrough },
   { "setPassthrough", l_lovrHeadsetSetPassthrough },
@@ -1216,9 +1231,6 @@ static const luaL_Reg lovrHeadset[] = {
   { "getBoundsDepth", l_lovrHeadsetGetBoundsDepth },
   { "getBoundsDimensions", l_lovrHeadsetGetBoundsDimensions },
   { "isTracked", l_lovrHeadsetIsTracked },
-  { "getHandPose", l_lovrHeadsetGetHandPose },
-  { "getHandPosition", l_lovrHeadsetGetHandPosition },
-  { "getHandOrientation", l_lovrHeadsetGetHandOrientation },
   { "getPose", l_lovrHeadsetGetPose },
   { "getPosition", l_lovrHeadsetGetPosition },
   { "getOrientation", l_lovrHeadsetGetOrientation },
@@ -1241,6 +1253,8 @@ static const luaL_Reg lovrHeadset[] = {
   { "getLayers", l_lovrHeadsetGetLayers },
   { "setLayers", l_lovrHeadsetSetLayers },
   { "getTexture", l_lovrHeadsetGetTexture },
+  { "getDepthTexture", l_lovrHeadsetGetDepthTexture },
+  { "getFoveationTexture", l_lovrHeadsetGetFoveationTexture },
   { "getPass", l_lovrHeadsetGetPass },
   { "submit", l_lovrHeadsetSubmit },
   { "setPosition", l_lovrHeadsetSetPosition },
@@ -1251,6 +1265,7 @@ static const luaL_Reg lovrHeadset[] = {
   { "getHands", l_lovrHeadsetGetHands },
 
   // Deprecated
+  { "isSeated", l_lovrHeadsetIsSeated },
   { "getDeltaTime", l_lovrHeadsetGetDeltaTime },
   { "getTime", l_lovrHeadsetGetTime },
 
@@ -1268,16 +1283,16 @@ int luaopen_lovr_headset(lua_State* L) {
     .backend = HEADSET_BACKEND_OPENXR,
     .connect = true,
     .connectConfigured = true,
-    .supersample = 1.f,
-    .dynamicResolution = true,
-    .seated = false,
-    .mask = true,
     .stencil = false,
     .antialias = true,
     .hdr = false,
+    .supersample = 1.f,
+    .dynamicResolution = false,
+    .compressedFoveation = false,
     .submitDepth = true,
     .overlay = false,
     .overlayOrder = 0,
+    .origin = ORIGIN_FLOOR,
     .controllerSkeleton = SKELETON_CONTROLLER
   };
 
@@ -1293,28 +1308,8 @@ int luaopen_lovr_headset(lua_State* L) {
       config.connect = lua_isnil(L, -1) ? true : lua_toboolean(L, -1);
       lua_pop(L, 1);
 
-      lua_getfield(L, -1, "supersample");
-      if (lua_type(L, -1) == LUA_TBOOLEAN) {
-        config.supersample = lua_toboolean(L, -1) ? 2.f : 1.f;
-      } else {
-        config.supersample = luax_optfloat(L, -1, 1.f);
-      }
-      lua_pop(L, 1);
-
-      lua_getfield(L, -1, "dynamicresolution");
-      config.dynamicResolution = lua_isnil(L, -1) ? true : lua_toboolean(L, -1);
-      lua_pop(L, 1);
-
       lua_getfield(L, -1, "debug");
       config.debug = lua_toboolean(L, -1);
-      lua_pop(L, 1);
-
-      lua_getfield(L, -1, "seated");
-      config.seated = lua_toboolean(L, -1);
-      lua_pop(L, 1);
-
-      lua_getfield(L, -1, "mask");
-      config.mask = lua_isnil(L, -1) ? true : lua_toboolean(L, -1);
       lua_pop(L, 1);
 
       lua_getfield(L, -1, "stencil");
@@ -1329,6 +1324,22 @@ int luaopen_lovr_headset(lua_State* L) {
       config.hdr = lua_toboolean(L, -1);
       lua_pop(L, 1);
 
+      lua_getfield(L, -1, "supersample");
+      if (lua_type(L, -1) == LUA_TBOOLEAN) {
+        config.supersample = lua_toboolean(L, -1) ? 2.f : 1.f;
+      } else {
+        config.supersample = luax_optfloat(L, -1, 1.f);
+      }
+      lua_pop(L, 1);
+
+      lua_getfield(L, -1, "dynamicresolution");
+      config.dynamicResolution = lua_toboolean(L, -1);
+      lua_pop(L, 1);
+
+      lua_getfield(L, -1, "compressedfoveation");
+      config.compressedFoveation = lua_toboolean(L, -1);
+      lua_pop(L, 1);
+
       lua_getfield(L, -1, "submitdepth");
       config.submitDepth = lua_toboolean(L, -1);
       lua_pop(L, 1);
@@ -1337,6 +1348,11 @@ int luaopen_lovr_headset(lua_State* L) {
       config.overlay = lua_toboolean(L, -1);
       config.overlayOrder = lua_type(L, -1) == LUA_TNUMBER ? luax_optu32(L, -1, 0) : 0;
       lua_pop(L, 1);
+
+      lua_getfield(L, -1, "seated");
+      lua_getfield(L, -2, "origin");
+      config.origin = lua_toboolean(L, -2) ? ORIGIN_LOCAL : luax_checkenum(L, -1, HeadsetOrigin, "floor");
+      lua_pop(L, 2);
 
       lua_getfield(L, -1, "controllerskeleton");
       if (!lua_isnil(L, -1)) config.controllerSkeleton = luax_checkenum(L, -1, ControllerSkeletonMode, NULL);

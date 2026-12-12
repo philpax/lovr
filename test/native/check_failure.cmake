@@ -30,7 +30,7 @@ if(GPU_TESTS_ENABLED)
   list(APPEND expected_names headset.openxr.connect.no-overlay headset.openxr.connect.probe
     headset.openxr.connect.cleanup-retry headset.openxr.connect.failures
     headset.openxr.connect.bindings-retry headset.openxr.connect.matching-manifest headset.openxr.connect.discovery
-    headset.openxr.connect.stage-selection headset.openxr.connect.stage-fallback
+    headset.openxr.connect.stage-selection headset.openxr.connect.stage-fallback headset.openxr.connect.origin-selection
     headset.openxr.connect.recenter-status headset.openxr.connect.recenter-stage
     headset.openxr.connect.recenter-invalidation headset.openxr.connect.recenter-failures)
   if(NOT DEFINED JOINT_EXECUTABLE OR NOT DEFINED JOINT_CASES)

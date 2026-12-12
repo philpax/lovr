@@ -152,7 +152,9 @@ uintptr_t gpu_vk_get_queue(uint32_t* queueFamilyIndex, uint32_t* queueIndex);
   X(xrDestroyPassthroughLayerFB)\
   X(xrGetPassthroughPreferencesMETA)\
   X(xrGetRecommendedLayerResolutionMETA)\
-  X(xrEnumerateColorSpacesSONY)
+  X(xrEnumerateColorSpacesSONY)\
+  X(xrGetFoveationEyeTrackedStateMETA)\
+  X(xrGetStationaryReferenceSpaceGenerationIdEXT)
 
 #define XR_DECLARE(fn) static PFN_##fn fn;
 #define XR_LOAD(fn) xrGetInstanceProcAddr(state.instance, #fn, (PFN_xrVoidFunction*) &fn);
@@ -226,144 +228,161 @@ typedef struct {
   Pass* pass;
 } Simulator;
 
+typedef struct {
+  bool battery;
+  bool bodyTracking;
+  bool cosmosController;
+  bool debug;
+  bool depth;
+  bool dynamicResolution;
+  bool focus3Controller;
+  bool foveatedInset;
+  bool foveation;
+  bool foveationConfig;
+  bool foveationEyeTracked;
+  bool foveationVulkan;
+  bool frameController;
+  bool gaze;
+  bool genericController;
+  bool handInteraction;
+  bool handTracking;
+  bool handTrackingDataSource;
+  bool handTrackingElbow;
+  bool handTrackingMesh;
+  bool handTrackingMotionRange;
+  bool hdr;
+  bool headless;
+  bool interactionRenderModel;
+  bool keyboardTracking;
+  bool layerAutoFilter;
+  bool layerColor;
+  bool layerCube;
+  bool layerCurve;
+  bool layerDepthTest;
+  bool layerEquirect;
+  bool layerEquirect2;
+  bool layerSettings;
+  bool localFloor;
+  bool microgestures;
+  bool ml2Controller;
+  bool mxInk;
+  bool overlay;
+  bool palmPose;
+  bool passthroughPreferences;
+  bool picoController;
+  bool picoUltraController;
+  bool presence;
+  bool questPassthrough;
+  bool renderModel;
+  bool resize;
+  bool reverbController;
+  bool swapchainUpdate;
+  bool refreshRate;
+  bool threadHint;
+  bool touchPro;
+  bool uuid;
+  bool visibilityMask;
+  bool viveTrackers;
+  bool vulkanSwapchainInfo;
+  bool world;
+} xr_extensions;
 
 
 static struct {
-  HeadsetConfig config;
-  Simulator simulator;
-  bool connected;
-  bool cleanupPending;
-  char connectionError[1024];
   XrInstance instance;
   XrSystemId system;
   XrInstanceProperties instanceProperties;
   XrSystemProperties systemProperties;
+  XrDebugUtilsMessengerEXT messenger;
   XrViewConfigurationType viewConfiguration;
   uint32_t viewCount;
-  XrSession session;
-  XrSessionState sessionState;
-  XrSpace referenceSpace;
-  XrReferenceSpaceType referenceSpaceType;
-  bool runtimeManifestSelected;
-  bool trackingInvalidated;
-#if defined(__linux__) && !defined(__ANDROID__)
-  MonadoRecenter recenter;
-  XrSpace recenterSpace;
-  bool monadoStage;
-#endif
-  float* refreshRates;
-  uint32_t refreshRateCount;
-  bool hdr;
+  XrView views[4];
+  XrViewState viewState;
+  uint32_t locatedViewCount;
   XrEnvironmentBlendMode* blendModes;
   XrEnvironmentBlendMode blendMode;
   uint32_t blendModeCount;
+  XrActionSet actionSet;
+  XrAction actions[MAX_ACTIONS];
+  XrPath actionFilters[MAX_DEVICES];
+
+  XrSession session;
+  XrSessionState sessionState;
+  XrFrameState frameState;
+  XrSpace origin;
+  // The active origin, which differs from the configured one when that one is unavailable.
+  HeadsetOrigin originType;
+  XrSpace origins[MAX_ORIGINS];
   XrSpace spaces[MAX_DEVICES];
-  XrSpace handSpaces[2][MAX_HAND_POSES];
-  TextureFormat depthFormat;
+  XrTime lastDisplayTime;
+  XrTime epoch;
+  bool waited;
+  bool began;
+  bool mounted;
+  // Whether another application is presenting.  False until the runtime says otherwise, which is
+  // also what it stays on a runtime that never sends the event: an overlay with nothing under it
+  // is the case that wants a background drawn, so assuming it is the safe default.
+  bool mainSessionVisible;
+
+  uint32_t width;
+  uint32_t height;
+  float clipNear;
+  float clipFar;
+  float* refreshRates;
+  uint32_t refreshRateCount;
+  FoveationLevel foveationLevel;
+  FoveationMode foveationMode;
+  float foveationOffsets[4];
+  bool foveationDynamic;
+  bool maskDirty;
+  Mesh* mask;
+
   Pass* pass;
   Swapchain swapchains[3];
   XrCompositionLayerProjection layer;
   XrCompositionLayerProjectionView layerViews[4];
   XrCompositionLayerDepthInfoKHR depthInfo[4];
-  XrCompositionLayerPassthroughFB passthroughLayer;
   union {
     XrCompositionLayerBaseHeader header;
     XrCompositionLayerCubeKHR cube;
     XrCompositionLayerEquirectKHR equirect;
     XrCompositionLayerEquirect2KHR equirect2;
   } background;
+  XrCompositionLayerPassthroughFB passthroughLayer;
+  XrPassthroughLayerFB passthroughLayerHandle;
+  XrPassthroughFB passthrough;
+  bool passthroughActive;
   Layer* layers[MAX_LAYERS];
   uint32_t layerCount;
   bool showMainLayer;
   bool presentationReady;
   bool backgroundReady;
   bool stopping;
-  Mesh* mask;
-  XrFrameState frameState;
-  XrTime lastDisplayTime;
-  XrTime epoch;
-  uint32_t width;
-  uint32_t height;
-  float clipNear;
-  float clipFar;
-  bool waited;
-  bool began;
-  XrActionSet actionSet;
-  XrAction actions[MAX_ACTIONS];
-  XrPath actionFilters[MAX_DEVICES];
+  TextureFormat depthFormat;
+  bool hdr;
+
   XrHandTrackerEXT handTrackers[2];
   XrBodyTrackerBD bodyTracker;
+
   XrRenderModelIdEXT* modelKeys;
   RenderModel* models;
   uint32_t modelCount;
   mtx_t modelLock;
   bool modelLockInitialized;
-  FoveationLevel foveationLevel;
-  bool foveationDynamic;
-  XrPassthroughFB passthrough;
-  XrPassthroughLayerFB passthroughLayerHandle;
-  bool passthroughActive;
-  bool mounted;
-  // Whether another application is presenting.  False until the runtime says otherwise, which is
-  // also what it stays on a runtime that never sends the event: an overlay with nothing under it
-  // is the case that wants a background drawn, so assuming it is the safe default.
-  bool mainSessionVisible;
-  XrDebugUtilsMessengerEXT messenger;
-  struct {
-    bool battery;
-    bool bodyTracking;
-    bool cosmosController;
-    bool debug;
-    bool depth;
-    bool dynamicResolution;
-    bool focus3Controller;
-    bool foveatedInset;
-    bool foveation;
-    bool foveationConfig;
-    bool foveationVulkan;
-    bool frameController;
-    bool gaze;
-    bool genericController;
-    bool handInteraction;
-    bool handTracking;
-    bool handTrackingDataSource;
-    bool handTrackingElbow;
-    bool handTrackingMesh;
-    bool handTrackingMotionRange;
-    bool hdr;
-    bool headless;
-    bool interactionRenderModel;
-    bool keyboardTracking;
-    bool layerAutoFilter;
-    bool layerColor;
-    bool layerCube;
-    bool layerCurve;
-    bool layerDepthTest;
-    bool layerEquirect;
-    bool layerEquirect2;
-    bool layerSettings;
-    bool localFloor;
-    bool microgestures;
-    bool ml2Controller;
-    bool mxInk;
-    bool overlay;
-    bool palmPose;
-    bool passthroughPreferences;
-    bool picoController;
-    bool picoUltraController;
-    bool presence;
-    bool questPassthrough;
-    bool renderModel;
-    bool resize;
-    bool reverbController;
-    bool swapchainUpdate;
-    bool refreshRate;
-    bool threadHint;
-    bool touchPro;
-    bool uuid;
-    bool visibilityMask;
-    bool viveTrackers;
-  } extensions;
+
+  bool connected;
+  bool cleanupPending;
+  char connectionError[1024];
+  bool runtimeManifestSelected;
+  bool trackingInvalidated;
+#if defined(__linux__) && !defined(__ANDROID__)
+  MonadoRecenter recenter;
+  bool monadoStage;
+#endif
+
+  Simulator simulator;
+  HeadsetConfig config;
+  xr_extensions extensions;
 } state;
 
 static uint32_t currentGeneration;
@@ -385,14 +404,12 @@ static XrBool32 onMessage(XrDebugUtilsMessageSeverityFlagsEXT severity, XrDebugU
 static bool hasExtension(XrExtensionProperties* extensions, uint32_t count, const char* extension);
 static XrTime getCurrentXrTime(void);
 static bool updateViewSize(void);
-static XrViewStateFlags locateViews(XrView views[4], uint32_t* count);
 static bool createSwapchains(void);
-static bool createReferenceSpace(XrTime time);
+static bool createFloorSpace(XrTime time);
 static XrAction getPoseActionForDevice(Device device);
 static XrHandTrackerEXT getHandTracker(Device device);
 static XrBodyTrackerBD getBodyTracker(void);
 static bool loadControllerModels(void);
-static bool loadVisibilityMask(void);
 
 static bool openxrHeadsetInit(HeadsetConfig* config);
 static void openxrHeadsetDestroy(void);
@@ -402,7 +419,9 @@ static const char* openxrHeadsetGetName(void);
 static const char* openxrHeadsetGetDriver(void);
 static void openxrHeadsetGetFeatures(HeadsetFeatures* features);
 static uint32_t openxrHeadsetGetLayerLimit(void);
-static bool openxrHeadsetIsSeated(void);
+static HeadsetOrigin openxrHeadsetGetOrigin(void);
+static bool openxrHeadsetGetOriginPose(HeadsetOrigin origin, float position[3], float orientation[4]);
+static bool openxrHeadsetGetWorldKey(uint8_t id[16]);
 static bool openxrHeadsetStart(void);
 static void openxrHeadsetStop(void);
 static bool openxrStopSession(void);
@@ -418,8 +437,10 @@ static void openxrHeadsetGetDisplayDimensions(uint32_t* width, uint32_t* height)
 static float* openxrHeadsetGetRefreshRates(uint32_t* count);
 static float openxrHeadsetGetRefreshRate(void);
 static bool openxrHeadsetSetRefreshRate(float refreshRate);
-static void openxrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic);
-static bool openxrHeadsetSetFoveation(FoveationLevel level, bool dynamic);
+static void openxrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic, FoveationMode* mode);
+static bool openxrHeadsetSetFoveation(FoveationLevel level, bool dynamic, FoveationMode mode);
+static const float* openxrHeadsetGetFoveationOffsets(void);
+static bool openxrHeadsetGetMask(struct Mesh** mesh);
 static bool openxrHeadsetIsPassthroughSupported(PassthroughMode mode);
 static PassthroughMode openxrHeadsetGetPassthrough(void);
 static bool openxrHeadsetSetPassthrough(PassthroughMode mode);
@@ -476,6 +497,7 @@ static double openxrHeadsetGetDisplayTime(void);
 static double openxrHeadsetGetDisplayPeriod(void);
 static double openxrHeadsetGetDeltaTime(void);
 static bool openxrHeadsetGetDepthTexture(struct Texture** texture);
+static bool openxrHeadsetGetFoveationTexture(struct Texture** texture);
 
 // Entry
 
@@ -483,7 +505,7 @@ static bool openxrHeadsetInit(HeadsetConfig* config) {
   state.config = *config;
 
   if (!state.simulator.initialized) {
-    if (!state.config.seated) {
+    if (state.config.origin != ORIGIN_LOCAL) {
       state.simulator.poses[DEVICE_HEAD][1] = 1.7f;
     }
 
@@ -560,9 +582,10 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(LOVR_SYSTEM_OPENXR)
   HeadsetRuntimePaths runtimePaths = lovrHeadsetGetRuntimePaths();
   if (runtimePaths.manifest && runtimePaths.library && lovrHeadsetValidateRuntimeManifest()) {
-    PFN_xrInitializeLoaderKHR initialize = NULL;
-    XrResult lookup = xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction*) &initialize);
-    if (XR_SUCCEEDED(lookup) && initialize) {
+    PFN_xrVoidFunction function = NULL;
+    XrResult lookup = xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", &function);
+    if (XR_SUCCEEDED(lookup) && function) {
+      PFN_xrInitializeLoaderKHR initialize = (PFN_xrInitializeLoaderKHR) function;
       XrLoaderInitPropertyValueEXT property = { "XR_RUNTIME_JSON", runtimePaths.manifest };
       XrLoaderInitInfoPropertiesEXT info = {
         .type = XR_TYPE_LOADER_INIT_INFO_PROPERTIES_EXT,
@@ -614,7 +637,7 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
     { "XR_KHR_convert_timespec_time", NULL, true },
 #endif
     { "XR_KHR_generic_controller", &state.extensions.genericController, true },
-    { "XR_KHR_visibility_mask", &state.extensions.visibilityMask, config->mask },
+    { "XR_KHR_visibility_mask", &state.extensions.visibilityMask, true },
 #ifdef LOVR_VK
     { "XR_KHR_vulkan_enable2", NULL, true },
 #endif
@@ -633,6 +656,7 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
     { "XR_EXT_local_floor", &state.extensions.localFloor, true },
     { "XR_EXT_palm_pose", &state.extensions.palmPose, true },
     { "XR_EXT_render_model", &state.extensions.renderModel, true },
+    { "XR_EXT_stationary_reference_space", &state.extensions.world, true },
     { "XR_EXT_user_presence", &state.extensions.presence, true },
     { "XR_EXT_uuid", &state.extensions.uuid, true },
     { "XR_EXT_view_configuration_views_change", &state.extensions.resize, true },
@@ -654,9 +678,11 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
     { "XR_FB_touch_controller_pro", &state.extensions.touchPro, true },
     { "XR_LOGITECH_mx_ink_stylus_interaction", &state.extensions.mxInk, true },
     { "XR_META_automatic_layer_filter", &state.extensions.layerAutoFilter, true },
+    { "XR_META_foveation_eye_tracked", &state.extensions.foveationEyeTracked, true },
     { "XR_META_hand_tracking_microgestures", &state.extensions.microgestures, true },
     { "XR_META_passthrough_preferences", &state.extensions.passthroughPreferences, true },
     { "XR_META_recommended_layer_resolution", &state.extensions.dynamicResolution, config->dynamicResolution },
+    { "XR_META_vulkan_swapchain_create_info", &state.extensions.vulkanSwapchainInfo, true },
     { "XR_ML_ml2_controller_interaction", &state.extensions.ml2Controller, true },
     { "XR_MND_headless", &state.extensions.headless, true },
     { "XR_SONY_swapchain_color_space", &state.extensions.hdr, config->hdr },
@@ -779,6 +805,7 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
   XrSystemKeyboardTrackingPropertiesFB keyboardTrackingProperties = { .type = XR_TYPE_SYSTEM_KEYBOARD_TRACKING_PROPERTIES_FB };
   XrSystemUserPresencePropertiesEXT presenceProperties = { .type = XR_TYPE_SYSTEM_USER_PRESENCE_PROPERTIES_EXT };
   XrSystemPassthroughProperties2FB passthroughProperties = { .type = XR_TYPE_SYSTEM_PASSTHROUGH_PROPERTIES2_FB };
+  XrSystemFoveationEyeTrackedPropertiesMETA foveationEyeTrackedProperties = { .type = XR_TYPE_SYSTEM_FOVEATION_EYE_TRACKED_PROPERTIES_META };
 
   if (state.extensions.gaze) {
     eyeGazeProperties.next = state.systemProperties.next;
@@ -810,6 +837,11 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
     state.systemProperties.next = &passthroughProperties;
   }
 
+  if (state.extensions.foveationEyeTracked) {
+    foveationEyeTrackedProperties.next = state.systemProperties.next;
+    state.systemProperties.next = &foveationEyeTrackedProperties;
+  }
+
   result = xrGetSystemProperties(state.instance, state.system, &state.systemProperties);
   state.systemProperties.next = NULL;
   XRG(result, "xrGetSystemProperties", fail);
@@ -819,6 +851,7 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
   state.extensions.keyboardTracking = keyboardTrackingProperties.supportsKeyboardTracking;
   state.extensions.presence = presenceProperties.supportsUserPresence;
   state.extensions.questPassthrough = passthroughProperties.capabilities & XR_PASSTHROUGH_CAPABILITY_BIT_FB;
+  state.extensions.foveationEyeTracked = foveationEyeTrackedProperties.supportsFoveationEyeTracked;
 
   // View Configuration
 
@@ -1097,17 +1130,17 @@ fail:
 
 #if defined(__linux__) && !defined(__ANDROID__)
 static bool recenterHead(XrSpaceLocation* location) {
-  if (!state.recenterSpace || !state.spaces[DEVICE_HEAD] || state.frameState.predictedDisplayTime <= 0 || state.trackingInvalidated) return false;
+  if (!state.origins[ORIGIN_BOUNDS] || !state.spaces[DEVICE_HEAD] || state.frameState.predictedDisplayTime <= 0 || state.trackingInvalidated) return false;
   XrSpaceLocationFlags required = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
     XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
-  return XR_SUCCEEDED(xrLocateSpace(state.spaces[DEVICE_HEAD], state.recenterSpace, state.frameState.predictedDisplayTime, location)) &&
+  return XR_SUCCEEDED(xrLocateSpace(state.spaces[DEVICE_HEAD], state.origins[ORIGIN_BOUNDS], state.frameState.predictedDisplayTime, location)) &&
     (location->locationFlags & required) == required;
 }
 
 static HeadsetRecenterStatus openxrHeadsetGetRecenterStatus(void) {
   if (!state.runtimeManifestSelected || !state.monadoStage || !state.recenter.path ||
-      state.referenceSpaceType != XR_REFERENCE_SPACE_TYPE_STAGE) return HEADSET_RECENTER_UNSUPPORTED;
-  if (!state.session || !SESSION_RUNNING(state.sessionState) || !state.recenterSpace || state.trackingInvalidated) return HEADSET_RECENTER_UNAVAILABLE;
+      state.originType != ORIGIN_BOUNDS) return HEADSET_RECENTER_UNSUPPORTED;
+  if (!state.session || !SESSION_RUNNING(state.sessionState) || !state.origins[ORIGIN_BOUNDS] || state.trackingInvalidated) return HEADSET_RECENTER_UNAVAILABLE;
   XrSpaceLocation head = { .type = XR_TYPE_SPACE_LOCATION };
   bool tracked = recenterHead(&head);
   float position[3], orientation[4];
@@ -1118,7 +1151,7 @@ static HeadsetRecenterStatus openxrHeadsetGetRecenterStatus(void) {
 
 static const char* openxrHeadsetGetRecenterSpace(void) {
   return state.runtimeManifestSelected && state.monadoStage && state.recenter.path &&
-    state.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE ? "stage" : NULL;
+    state.originType == ORIGIN_BOUNDS ? "stage" : NULL;
 }
 
 static bool openxrHeadsetRecenter(void) {
@@ -1135,7 +1168,11 @@ static bool openxrHeadsetRecenter(void) {
   bool success = lovrMonadoRecenterFromOffset(&state.recenter, MND_SPACE_REFERENCE_TYPE_STAGE,
     &before, position, orientation, tracked);
   // A setter can mutate before reporting failure. Frame timing remains valid for submission.
-  if (state.recenter.writeAttempted) state.trackingInvalidated = true;
+  if (state.recenter.writeAttempted) {
+    state.trackingInvalidated = true;
+    state.viewState.viewStateFlags = 0;
+    state.locatedViewCount = 0;
+  }
   if (!success) return false;
   lovrEventPush((Event) { .type = EVENT_RECENTER });
   return true;
@@ -1170,6 +1207,8 @@ static void openxrHeadsetGetFeatures(HeadsetFeatures* features) {
   features->refreshRate = state.extensions.refreshRate;
   features->depthSubmission = state.extensions.depth;
   features->eyeTracking = state.extensions.gaze;
+  features->foveation = state.extensions.foveation;
+  features->foveationEyeTracked = state.extensions.foveationEyeTracked;
   features->handTracking = state.extensions.handTracking;
   features->handTrackingElbow = state.extensions.handTrackingElbow;
   features->bodyTracking = state.extensions.bodyTracking;
@@ -1192,8 +1231,26 @@ static uint32_t openxrHeadsetGetLayerLimit(void) {
   return state.system ? state.systemProperties.graphicsProperties.maxLayerCount : 0;
 }
 
-static bool openxrHeadsetIsSeated(void) {
-  return state.referenceSpaceType != XR_REFERENCE_SPACE_TYPE_STAGE && state.config.seated;
+static HeadsetOrigin openxrHeadsetGetOrigin(void) {
+  return state.session ? state.originType : state.config.origin;
+}
+
+static bool openxrHeadsetGetOriginPose(HeadsetOrigin origin, float position[3], float orientation[4]) {
+  if (!state.origins[origin] || state.frameState.predictedDisplayTime <= 0 || state.trackingInvalidated) return false;
+  XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
+  xrLocateSpace(state.origins[origin], state.origin, state.frameState.predictedDisplayTime, &location);
+  memcpy(position, &location.pose.position, 3 * sizeof(float));
+  memcpy(orientation, &location.pose.orientation, 4 * sizeof(float));
+  return location.locationFlags & (XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+}
+
+static bool openxrHeadsetGetWorldKey(uint8_t id[16]) {
+  if (!state.session || !state.extensions.world) return false;
+  XrStationaryReferenceSpaceGenerationIdGetInfoEXT info = { .type = XR_TYPE_STATIONARY_REFERENCE_SPACE_GENERATION_ID_GET_INFO_EXT };
+  XrStationaryReferenceSpaceGenerationIdResultEXT data = { .type = XR_TYPE_STATIONARY_REFERENCE_SPACE_GENERATION_ID_RESULT_EXT };
+  if (XR_FAILED(xrGetStationaryReferenceSpaceGenerationIdEXT(state.session, &info, &data))) return false;
+  memcpy(id, &data.generationId, 16);
+  return true;
 }
 
 static bool openxrHeadsetStart(void) {
@@ -1284,35 +1341,53 @@ static bool openxrHeadsetStart(void) {
       .poseInReferenceSpace = { { 0.f, 0.f, 0.f, 1.f }, { 0.f, 0.f, 0.f } }
     };
 
-#if defined(__linux__) && !defined(__ANDROID__)
-    state.monadoStage = false;
-    mnd_pose_t offset;
-    if (state.runtimeManifestSelected && state.recenter.path && lovrHeadsetGetRuntimePaths().monadoStageUnmapped &&
-        lovrHeadsetValidateRuntimeManifest() &&
-        lovrMonadoReadRecenterOffset(&state.recenter, MND_SPACE_REFERENCE_TYPE_STAGE, &offset)) {
-      referenceSpaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-      if (XR_SUCCEEDED(xrCreateReferenceSpace(state.session, &referenceSpaceInfo, &state.recenterSpace))) {
-        state.monadoStage = true;
-      } else {
-        state.recenterSpace = XR_NULL_HANDLE;
-        lovrLog(LOG_WARN, "XR", "openxr: recenter: shared stage reference space is unavailable");
-      }
-    }
-#endif
-
     // Head
     referenceSpaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     XRG(xrCreateReferenceSpace(state.session, &referenceSpaceInfo, &state.spaces[DEVICE_HEAD]), "xrCreateReferenceSpace", stop);
 
-    // Floor (may not be supported, which is okay)
-    referenceSpaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-    if (XR_FAILED(xrCreateReferenceSpace(state.session, &referenceSpaceInfo, &state.spaces[DEVICE_FLOOR]))) {
-      state.spaces[DEVICE_FLOOR] = XR_NULL_HANDLE;
-    }
+    // Local origin
+    referenceSpaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    XRG(xrCreateReferenceSpace(state.session, &referenceSpaceInfo, &state.origins[ORIGIN_LOCAL]), "xrCreateReferenceSpace", stop);
 
-    if (!createReferenceSpace(getCurrentXrTime())) {
+    // Stage origin (may not be supported)
+    referenceSpaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+    if (XR_FAILED(xrCreateReferenceSpace(state.session, &referenceSpaceInfo, &state.origins[ORIGIN_BOUNDS]))) {
+      state.origins[ORIGIN_BOUNDS] = XR_NULL_HANDLE;
+    }
+    state.spaces[DEVICE_FLOOR] = state.origins[ORIGIN_BOUNDS]; // Deprecated
+
+    // Floorigin (emulated when necessary)
+    if (state.extensions.localFloor) {
+      referenceSpaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT;
+      XRG(xrCreateReferenceSpace(state.session, &referenceSpaceInfo, &state.origins[ORIGIN_FLOOR]), "xrCreateReferenceSpace", stop);
+    } else if (!createFloorSpace(getCurrentXrTime())) {
       goto stop;
     }
+
+    // World origin (may not be supported)
+    if (state.extensions.world) {
+      referenceSpaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STATIONARY_EXT;
+      if (XR_FAILED(xrCreateReferenceSpace(state.session, &referenceSpaceInfo, &state.origins[ORIGIN_WORLD]))) {
+        state.origins[ORIGIN_WORLD] = XR_NULL_HANDLE;
+      }
+    }
+
+    state.originType = state.origins[state.config.origin] ? state.config.origin : ORIGIN_FLOOR;
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Monado recenters the stage for every client, so the stage replaces any configured origin.
+    mnd_pose_t offset;
+    state.monadoStage = state.runtimeManifestSelected && state.recenter.path && lovrHeadsetGetRuntimePaths().monadoStageUnmapped &&
+      lovrHeadsetValidateRuntimeManifest() &&
+      lovrMonadoReadRecenterOffset(&state.recenter, MND_SPACE_REFERENCE_TYPE_STAGE, &offset);
+    if (state.monadoStage && !state.origins[ORIGIN_BOUNDS]) {
+      state.monadoStage = false;
+      lovrLog(LOG_WARN, "XR", "openxr: recenter: shared stage reference space is unavailable");
+    }
+    if (state.monadoStage) state.originType = ORIGIN_BOUNDS;
+#endif
+
+    state.origin = state.origins[state.originType];
 
     // Action spaces
     XrActionSpaceCreateInfo actionSpaceInfo = {
@@ -1330,18 +1405,6 @@ static bool openxrHeadsetStart(void) {
 
       XRG(xrCreateActionSpace(state.session, &actionSpaceInfo, &state.spaces[i]), "xrCreateActionSpace", stop);
     }
-
-    // TODO can replace this once deprecated hand pose devices are removed
-    state.handSpaces[SIDE_LEFT][HAND_GRIP] = state.spaces[DEVICE_HAND_LEFT_GRIP];
-    state.handSpaces[SIDE_LEFT][HAND_POINT] = state.spaces[DEVICE_HAND_LEFT_POINT];
-    state.handSpaces[SIDE_LEFT][HAND_PINCH] = state.spaces[DEVICE_HAND_LEFT_PINCH];
-    state.handSpaces[SIDE_LEFT][HAND_POKE] = state.spaces[DEVICE_HAND_LEFT_POKE];
-    state.handSpaces[SIDE_LEFT][HAND_PALM] = state.spaces[DEVICE_HAND_LEFT_PALM];
-    state.handSpaces[SIDE_RIGHT][HAND_GRIP] = state.spaces[DEVICE_HAND_RIGHT_GRIP];
-    state.handSpaces[SIDE_RIGHT][HAND_POINT] = state.spaces[DEVICE_HAND_RIGHT_POINT];
-    state.handSpaces[SIDE_RIGHT][HAND_PINCH] = state.spaces[DEVICE_HAND_RIGHT_PINCH];
-    state.handSpaces[SIDE_RIGHT][HAND_POKE] = state.spaces[DEVICE_HAND_RIGHT_POKE];
-    state.handSpaces[SIDE_RIGHT][HAND_PALM] = state.spaces[DEVICE_HAND_RIGHT_PALM];
   }
 
   // Swapchain
@@ -1413,6 +1476,10 @@ static bool openxrHeadsetStart(void) {
     lovrAssertGoto(stop, supportsColor, "This VR runtime does not support sRGB rgba8 textures");
     if (!supportsDepth || !features.depthResolve) state.extensions.depth = false;
 
+    if (!features.foveation) {
+      state.extensions.foveation = false;
+    }
+
     if (!createSwapchains()) {
       goto stop;
     }
@@ -1451,10 +1518,6 @@ static bool openxrHeadsetStart(void) {
     XRG(xrEnumerateDisplayRefreshRatesFB(state.session, state.refreshRateCount, &state.refreshRateCount, state.refreshRates), "xrEnumerateDisplayRefreshRatesFB", stop);
   }
 
-  if (state.extensions.visibilityMask && !loadVisibilityMask()) {
-    lovrLog(LOG_WARN, "XR", "Failed to load headset mask: %s", lovrGetError());
-  }
-
   if (state.extensions.handTrackingMesh && !state.extensions.renderModel) {
     state.modelCount = 2;
     state.modelKeys = lovrMalloc(state.modelCount * sizeof(XrRenderModelIdEXT));
@@ -1482,6 +1545,7 @@ static bool openxrHeadsetStart(void) {
   }
 
   state.showMainLayer = true;
+  state.maskDirty = true;
   return true;
 
 stop:
@@ -1559,6 +1623,7 @@ static bool openxrStopSession(void) {
   state.modelLockInitialized = false;
   lovrFree(state.modelKeys);
   lovrFree(state.models);
+  state.modelCount = 0;
   state.modelKeys = NULL;
   state.models = NULL;
   state.modelCount = 0;
@@ -1577,6 +1642,9 @@ static bool openxrStopSession(void) {
   state.passthrough = XR_NULL_HANDLE;
   state.passthroughActive = false;
 
+  // The floor device is an alias of the stage origin, which is destroyed with the other origins.
+  state.spaces[DEVICE_FLOOR] = XR_NULL_HANDLE;
+
   for (size_t i = 0; i < MAX_DEVICES; i++) {
     if (state.spaces[i]) {
       XR(xrDestroySpace(state.spaces[i]), "xrDestroySpace");
@@ -1585,21 +1653,23 @@ static bool openxrStopSession(void) {
   }
 
 #if defined(__linux__) && !defined(__ANDROID__)
-  if (state.recenterSpace) XR(xrDestroySpace(state.recenterSpace), "xrDestroySpace");
-  state.recenterSpace = XR_NULL_HANDLE;
   state.monadoStage = false;
 #endif
-  if (state.referenceSpace) XR(xrDestroySpace(state.referenceSpace), "xrDestroySpace");
-  state.referenceSpace = XR_NULL_HANDLE;
-  state.referenceSpaceType = 0;
+  for (size_t i = 0; i < COUNTOF(state.origins); i++) {
+    if (state.origins[i]) XR(xrDestroySpace(state.origins[i]), "xrDestroySpace");
+    state.origins[i] = XR_NULL_HANDLE;
+  }
+  state.origin = XR_NULL_HANDLE;
+  state.originType = state.config.origin;
   state.trackingInvalidated = false;
+  state.viewState.viewStateFlags = 0;
+  state.locatedViewCount = 0;
 
   if (state.session) XR(xrDestroySession(state.session), "xrDestroySession");
   state.sessionState = XR_SESSION_STATE_UNKNOWN;
   state.session = XR_NULL_HANDLE;
   state.hdr = false;
   state.mainSessionVisible = false;
-  memset(state.handSpaces, 0, sizeof(state.handSpaces));
   currentGeneration = 0;
   state.stopping = false;
   return true;
@@ -1648,8 +1718,6 @@ static bool openxrHeadsetPollEvents(void) {
   e.type = XR_TYPE_EVENT_DATA_BUFFER;
   e.next = NULL;
 
-  bool visibilityMaskDirty = false;
-
   while (xrPollEvent(state.instance, &e) == XR_SUCCESS) {
     switch (e.type) {
       case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
@@ -1670,7 +1738,12 @@ static bool openxrHeadsetPollEvents(void) {
 
           case XR_SESSION_STATE_EXITING:
           case XR_SESSION_STATE_LOSS_PENDING:
-            lovrEventPush((Event) { .type = EVENT_QUIT, .data.quit.exitCode = 0 });
+            openxrHeadsetStop();
+            lovrEventPush((Event) {
+              .type = EVENT_QUIT,
+              .data.quit.status = event->state == XR_SESSION_STATE_LOSS_PENDING,
+              .data.quit.display = DISPLAY_HEADSET
+            });
             break;
 
           default: break;
@@ -1697,17 +1770,24 @@ static bool openxrHeadsetPollEvents(void) {
       }
       case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING: {
         XrEventDataReferenceSpaceChangePending* event = (XrEventDataReferenceSpaceChangePending*) &e;
-        if (event->referenceSpaceType == state.referenceSpaceType ||
-            (state.referenceSpaceType != XR_REFERENCE_SPACE_TYPE_STAGE && event->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)) {
-          if (!createReferenceSpace(event->changeTime)) {
+        // Only the emulated floor offset needs to be re-measured on reference space changes.
+        if (!state.extensions.localFloor && (event->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL || event->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE)) {
+          if (!createFloorSpace(event->changeTime)) {
             return false;
           }
+        }
+
+        // The stage does not move with the local space, so an app using it only hears about its own changes.
+        XrReferenceSpaceType recenterType = state.originType == ORIGIN_BOUNDS ? XR_REFERENCE_SPACE_TYPE_STAGE : XR_REFERENCE_SPACE_TYPE_LOCAL;
+        if (event->referenceSpaceType == recenterType) {
           lovrEventPush((Event) { .type = EVENT_RECENTER });
+        } else if (event->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STATIONARY_EXT) {
+          lovrEventPush((Event) { .type = EVENT_RELOCATE });
         }
         break;
       }
       case XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR:
-        visibilityMaskDirty = true;
+        state.maskDirty = true;
         break;
 #ifdef XR_EXTX_overlay
       case XR_TYPE_EVENT_DATA_MAIN_SESSION_VISIBILITY_CHANGED_EXTX: {
@@ -1740,10 +1820,6 @@ static bool openxrHeadsetPollEvents(void) {
       default: break;
     }
     e.type = XR_TYPE_EVENT_DATA_BUFFER;
-  }
-
-  if (SESSION_RUNNING(state.sessionState) && visibilityMaskDirty && !loadVisibilityMask()) {
-    lovrLog(LOG_WARN, "XR", "Failed to load headset mask: %s", lovrGetError());
   }
 
   return true;
@@ -1816,6 +1892,30 @@ static bool openxrHeadsetUpdate(void) {
     os_sleep(.001);
   }
 
+  state.viewState = (XrViewState) { .type = XR_TYPE_VIEW_STATE };
+  state.locatedViewCount = 0;
+
+  if (state.frameState.predictedDisplayTime > 0 && !state.trackingInvalidated) {
+    XrViewLocateInfo viewLocateInfo = {
+      .type = XR_TYPE_VIEW_LOCATE_INFO,
+      .viewConfigurationType = state.viewConfiguration,
+      .displayTime = state.frameState.predictedDisplayTime,
+      .space = state.origin
+    };
+
+    for (uint32_t i = 0; i < COUNTOF(state.views); i++) {
+      state.views[i].type = XR_TYPE_VIEW;
+      state.views[i].next = NULL;
+    }
+
+    uint32_t count;
+    if (XR_SUCCEEDED(xrLocateViews(state.session, &viewLocateInfo, &state.viewState, state.viewCount, &count, state.views))) {
+      state.locatedViewCount = count;
+    } else {
+      state.viewState.viewStateFlags = 0;
+    }
+  }
+
   return true;
 }
 
@@ -1848,20 +1948,13 @@ static float* openxrHeadsetGetRefreshRates(uint32_t* count) {
   return state.refreshRates;
 }
 
-static void openxrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic) {
+static void openxrHeadsetGetFoveation(FoveationLevel* level, bool* dynamic, FoveationMode* mode) {
   *level = state.foveationLevel;
   *dynamic = state.foveationDynamic;
+  *mode = state.foveationMode;
 }
 
-static bool openxrHeadsetSetFoveation(FoveationLevel level, bool dynamic) {
-  if (!state.session || !state.extensions.foveation) {
-    return level == FOVEATION_NONE;
-  }
-
-  if (state.foveationLevel == level && state.foveationDynamic == dynamic) {
-    return true;
-  }
-
+static bool updateFoveationProfile(FoveationLevel level, bool dynamic, FoveationMode mode) {
   XrFoveationLevelProfileCreateInfoFB profileInfo = {
     .type = XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB
   };
@@ -1880,6 +1973,12 @@ static bool openxrHeadsetSetFoveation(FoveationLevel level, bool dynamic) {
     profileInfo.dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB;
   }
 
+  XrFoveationEyeTrackedProfileCreateInfoMETA eyeTrackedInfo = { .type = XR_TYPE_FOVEATION_EYE_TRACKED_PROFILE_CREATE_INFO_META };
+
+  if (mode == FOVEATION_EYE_TRACKED) {
+    profileInfo.next = &eyeTrackedInfo;
+  }
+
   XrFoveationProfileCreateInfoFB info = {
     .type = XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB,
     .next = &profileInfo
@@ -1896,14 +1995,153 @@ static bool openxrHeadsetSetFoveation(FoveationLevel level, bool dynamic) {
   };
 
   if (XR_FAILED(xrUpdateSwapchainFB(state.swapchains[SWAPCHAIN_COLOR].handle, (XrSwapchainStateBaseHeaderFB*) &foveationState))) {
+    xrDestroyFoveationProfileFB(profile);
     return false;
   }
 
   xrDestroyFoveationProfileFB(profile);
 
+  return true;
+}
+
+static bool openxrHeadsetSetFoveation(FoveationLevel level, bool dynamic, FoveationMode mode) {
+  if (!state.session || !state.extensions.foveation) {
+    return level == FOVEATION_NONE;
+  }
+
+  if (state.foveationLevel == level && state.foveationDynamic == dynamic && state.foveationMode == mode) {
+    return true;
+  }
+
+  if (mode == FOVEATION_EYE_TRACKED && (!state.extensions.foveationEyeTracked || level == FOVEATION_NONE)) {
+    mode = FOVEATION_FIXED;
+  }
+
+  if (!updateFoveationProfile(level, dynamic, mode)) {
+    return false;
+  }
+
   state.foveationLevel = level;
   state.foveationDynamic = dynamic;
+  state.foveationMode = mode;
 
+  return true;
+}
+
+static const float* openxrHeadsetGetFoveationOffsets(void) {
+  if (!state.session || !state.extensions.foveationEyeTracked || state.foveationMode != FOVEATION_EYE_TRACKED) {
+    return NULL;
+  }
+
+  if (!updateFoveationProfile(state.foveationLevel, state.foveationDynamic, state.foveationMode)) {
+    return NULL;
+  }
+
+  XrFoveationEyeTrackedStateMETA foveationState = { .type = XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META };
+  XR(xrGetFoveationEyeTrackedStateMETA(state.session, &foveationState), "xrGetFoveationEyeTrackedStateMETA");
+
+  if (!(foveationState.flags & XR_FOVEATION_EYE_TRACKED_STATE_VALID_BIT_META)) {
+    return NULL;
+  }
+
+  return memcpy(state.foveationOffsets, &foveationState.foveationCenter[0].x, 4 * sizeof(float));
+}
+
+static bool openxrHeadsetGetMask(Mesh** mesh) {
+  if (!state.maskDirty) {
+    *mesh = state.mask;
+    return true;
+  }
+
+  if (!state.extensions.visibilityMask) {
+    state.maskDirty = false;
+    *mesh = NULL;
+    return true;
+  }
+
+  XrViewConfigurationType viewConfig = state.viewConfiguration;
+  XrVisibilityMaskTypeKHR type = XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR;
+  XrVisibilityMaskKHR info = { .type = XR_TYPE_VISIBILITY_MASK_KHR };
+
+  uint32_t vertexCount = 0;
+  uint32_t indexCount = 0;
+
+  for (uint32_t i = 0; i < state.viewCount; i++) {
+    XR(xrGetVisibilityMaskKHR(state.session, viewConfig, i, type, &info), "xrGetVisibilityMask");
+    lovrCheck(UINT32_MAX - vertexCount >= info.vertexCountOutput, "Too many mask vertices");
+    lovrCheck(UINT32_MAX - indexCount >= info.indexCountOutput, "Too many mask indices");
+    vertexCount += info.vertexCountOutput;
+    indexCount += info.indexCountOutput;
+  }
+
+  if (vertexCount == 0) {
+    *mesh = NULL;
+    return true;
+  }
+
+  if (!state.mask || lovrMeshGetVertexFormat(state.mask)->length < vertexCount) {
+    state.mask = lovrMeshCreate(&(MeshInfo) {
+      .vertexFormat = &(DataField) {
+        .name = "VertexPosition",
+        .type = TYPE_F32x3,
+        .length = vertexCount,
+        .stride = 12
+      }
+    }, NULL);
+
+    if (!state.mask) {
+      return false;
+    }
+  }
+
+  float* vertices = lovrMeshSetVertices(state.mask, 0, vertexCount);
+  info.vertices = (void*) vertices;
+  info.indices = lovrMeshSetIndices(state.mask, indexCount, TYPE_U32);
+  info.vertexCapacityInput = vertexCount;
+  info.indexCapacityInput = indexCount;
+
+  if (!info.vertices || !info.indices) {
+    lovrRelease(state.mask, lovrMeshDestroy);
+    state.mask = NULL;
+    return false;
+  }
+
+  uint32_t baseVertex = 0;
+  for (uint32_t i = 0; i < state.viewCount; i++) {
+    if (XR_FAILED(xrGetVisibilityMaskKHR(state.session, viewConfig, i, type, &info))) {
+      lovrRelease(state.mask, lovrMeshDestroy);
+      state.mask = NULL;
+      return false;
+    }
+
+    info.vertexCapacityInput -= info.vertexCountOutput;
+    info.indexCapacityInput -= info.indexCountOutput;
+
+    // Each vertex from OpenXR is 2 floats, but we store them as vec3 with z == view index
+    for (uint32_t j = 0; j < info.vertexCountOutput; j++) {
+      uint32_t index = info.vertexCountOutput - j - 1;
+      float* dst = vertices + 3 * index;
+      float* src = vertices + 2 * index;
+      dst[2] = (float) i;
+      dst[1] = src[1];
+      dst[0] = src[0];
+    }
+
+    if (i > 0) {
+      for (uint32_t j = 0; j < info.indexCountOutput; j++) {
+        info.indices[j] += baseVertex;
+      }
+    }
+
+    baseVertex += info.vertexCountOutput;
+    vertices += 3 * info.vertexCountOutput;
+    info.vertices = (void*) vertices;
+    info.indices += info.indexCountOutput;
+  }
+
+  lovrMeshSetDrawRange(state.mask, 0, indexCount);
+  state.maskDirty = false;
+  *mesh = state.mask;
   return true;
 }
 
@@ -2058,22 +2296,18 @@ static bool openxrHeadsetGetViewPose(uint32_t view, float* position, float* orie
     return view == 0;
   }
 
-  uint32_t count;
-  XrView views[4];
-  XrViewStateFlags flags = locateViews(views, &count);
-
-  if (view >= count || !flags) {
+  if (!state.viewState.viewStateFlags || view >= state.locatedViewCount) {
     return false;
   }
 
-  if (flags & XR_VIEW_STATE_POSITION_VALID_BIT) {
-    memcpy(position, &views[view].pose.position.x, 3 * sizeof(float));
+  if (state.viewState.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) {
+    memcpy(position, &state.views[view].pose.position.x, 3 * sizeof(float));
   } else {
     memset(position, 0, 3 * sizeof(float));
   }
 
-  if (flags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) {
-    memcpy(orientation, &views[view].pose.orientation.x, 4 * sizeof(float));
+  if (state.viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) {
+    memcpy(orientation, &state.views[view].pose.orientation.x, 4 * sizeof(float));
   } else {
     quat_identity(orientation);
   }
@@ -2094,18 +2328,14 @@ static bool openxrHeadsetGetViewAngles(uint32_t view, float* left, float* right,
     return view == 0;
   }
 
-  uint32_t count;
-  XrView views[4];
-  XrViewStateFlags flags = locateViews(views, &count);
-
-  if (view >= count || !flags) {
+  if (!state.viewState.viewStateFlags || view >= state.locatedViewCount) {
     return false;
   }
 
-  *left = -views[view].fov.angleLeft;
-  *right = views[view].fov.angleRight;
-  *up = views[view].fov.angleUp;
-  *down = -views[view].fov.angleDown;
+  *left = -state.views[view].fov.angleLeft;
+  *right = state.views[view].fov.angleRight;
+  *up = state.views[view].fov.angleUp;
+  *down = -state.views[view].fov.angleDown;
   return true;
 }
 
@@ -2128,25 +2358,6 @@ static void openxrHeadsetGetBoundsDimensions(float* width, float* depth) {
     *width = 0.f;
     *depth = 0.f;
   }
-}
-
-static bool openxrHeadsetGetHandPose(Side side, HandPose type, float* position, float* orientation) {
-  if (!state.session) {
-    Device device = side == SIDE_LEFT ? DEVICE_HAND_LEFT : DEVICE_HAND_RIGHT;
-    vec3_init(position, state.simulator.poses[device] + 0);
-    quat_init(orientation, state.simulator.poses[device] + 3);
-    return type == HAND_GRIP;
-  }
-
-  if (state.frameState.predictedDisplayTime <= 0 || state.trackingInvalidated) {
-    return false;
-  }
-
-  XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
-  xrLocateSpace(state.handSpaces[side][type], state.referenceSpace, state.frameState.predictedDisplayTime, &location);
-  memcpy(orientation, &location.pose.orientation, 4 * sizeof(float));
-  memcpy(position, &location.pose.position, 3 * sizeof(float));
-  return location.locationFlags & (XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
 }
 
 static bool openxrHeadsetGetPose(Device device, float* position, float* orientation) {
@@ -2188,7 +2399,7 @@ static bool openxrHeadsetGetPose(Device device, float* position, float* orientat
 
       XrHandJointsLocateInfoEXT info = {
         .type = XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT,
-        .baseSpace = state.referenceSpace,
+        .baseSpace = state.origin,
         .time = state.frameState.predictedDisplayTime
       };
 
@@ -2214,7 +2425,7 @@ static bool openxrHeadsetGetPose(Device device, float* position, float* orientat
   }
 
   XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
-  xrLocateSpace(state.spaces[device], state.referenceSpace, state.frameState.predictedDisplayTime, &location);
+  xrLocateSpace(state.spaces[device], state.origin, state.frameState.predictedDisplayTime, &location);
   memcpy(orientation, &location.pose.orientation, 4 * sizeof(float));
   memcpy(position, &location.pose.position, 3 * sizeof(float));
   return location.locationFlags & (XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
@@ -2227,7 +2438,7 @@ static bool openxrHeadsetGetVelocity(Device device, float* linearVelocity, float
 
   XrSpaceVelocity velocity = { .type = XR_TYPE_SPACE_VELOCITY };
   XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION, .next = &velocity };
-  xrLocateSpace(state.spaces[device], state.referenceSpace, state.frameState.predictedDisplayTime, &location);
+  xrLocateSpace(state.spaces[device], state.origin, state.frameState.predictedDisplayTime, &location);
   memcpy(linearVelocity, &velocity.linearVelocity, 3 * sizeof(float));
   memcpy(angularVelocity, &velocity.angularVelocity, 3 * sizeof(float));
   return velocity.velocityFlags & (XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT);
@@ -2432,7 +2643,7 @@ static bool openxrHeadsetGetSkeleton(Device device, float* poses, SkeletonSource
 
     XrBodyJointsLocateInfoBD locateInfo = {
       .type = XR_TYPE_BODY_JOINTS_LOCATE_INFO_BD,
-      .baseSpace = state.referenceSpace,
+      .baseSpace = state.origin,
       .time = state.frameState.predictedDisplayTime
     };
 
@@ -2476,7 +2687,7 @@ static bool openxrHeadsetGetSkeleton(Device device, float* poses, SkeletonSource
 
   XrHandJointsLocateInfoEXT info = {
     .type = XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT,
-    .baseSpace = state.referenceSpace,
+    .baseSpace = state.origin,
     .time = state.frameState.predictedDisplayTime
   };
 
@@ -2932,7 +3143,7 @@ static bool openxrHeadsetGetModelPose(Model* model, float* position, float* orie
 
       RenderModel* renderModel = &state.models[i];
       XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
-      xrLocateSpace(renderModel->space, state.referenceSpace, state.frameState.predictedDisplayTime, &location);
+      xrLocateSpace(renderModel->space, state.origin, state.frameState.predictedDisplayTime, &location);
       memcpy(orientation, &location.pose.orientation, 4 * sizeof(float));
       memcpy(position, &location.pose.position, 3 * sizeof(float));
       mtx_unlock(&state.modelLock);
@@ -3279,6 +3490,25 @@ static bool openxrHeadsetGetDepthTexture(Texture** texture) {
   return *texture != NULL;
 }
 
+static bool openxrHeadsetGetFoveationTexture(Texture** texture) {
+  *texture = NULL;
+
+  if (!state.foveationLevel) {
+    return true;
+  }
+
+  Texture* color;
+  if (!openxrHeadsetGetTexture(&color)) {
+    return false;
+  }
+
+  if (color) {
+    *texture = state.swapchains[SWAPCHAIN_COLOR].foveationTextures[state.swapchains[SWAPCHAIN_COLOR].textureIndex];
+  }
+
+  return true;
+}
+
 static bool openxrHeadsetGetPass(Pass** pass) {
   lovrAssert(!state.session || state.presentationReady, "Headset presentation requires swapchain reconstruction");
   if (!state.session) {
@@ -3349,7 +3579,12 @@ static bool openxrHeadsetGetPass(Pass** pass) {
     .samples = state.config.antialias ? 4 : 1
   };
 
-  if (!openxrHeadsetGetTexture(&canvas.color[0].texture) || !openxrHeadsetGetDepthTexture(&canvas.depth.texture)) {
+  bool success =
+    openxrHeadsetGetTexture(&canvas.color[0].texture) &&
+    openxrHeadsetGetDepthTexture(&canvas.depth.texture) &&
+    openxrHeadsetGetFoveationTexture(&canvas.foveation);
+
+  if (!success) {
     return false;
   }
 
@@ -3357,8 +3592,6 @@ static bool openxrHeadsetGetPass(Pass** pass) {
     *pass = NULL;
     return true;
   }
-
-  canvas.foveation = state.foveationLevel ? state.swapchains[SWAPCHAIN_COLOR].foveationTextures[state.swapchains[SWAPCHAIN_COLOR].textureIndex] : NULL;
 
   if (!lovrPassSetCanvas(state.pass, &canvas)) {
     return false;
@@ -3374,48 +3607,31 @@ static bool openxrHeadsetGetPass(Pass** pass) {
     lovrPassSetScissor(state.pass, (uint32_t[4]) { 0, 0, state.width, state.height });
   }
 
-  uint32_t count;
-  XrView views[4];
-  XrViewStateFlags flags = locateViews(views, &count);
-
-  for (uint32_t i = 0; i < count; i++) {
-    state.layerViews[i].pose = views[i].pose;
-    state.layerViews[i].fov = views[i].fov;
+  for (uint32_t i = 0; i < state.locatedViewCount; i++) {
+    state.layerViews[i].pose = state.views[i].pose;
+    state.layerViews[i].fov = state.views[i].fov;
 
     float viewMatrix[16];
     float projection[16];
 
-    if (flags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) {
-      mat4_fromQuat(viewMatrix, &views[i].pose.orientation.x);
+    if (state.viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) {
+      mat4_fromQuat(viewMatrix, &state.views[i].pose.orientation.x);
     } else {
       mat4_identity(viewMatrix);
     }
 
-    if (flags & XR_VIEW_STATE_POSITION_VALID_BIT) {
-      memcpy(viewMatrix + 12, &views[i].pose.position.x, 3 * sizeof(float));
+    if (state.viewState.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) {
+      memcpy(viewMatrix + 12, &state.views[i].pose.position.x, 3 * sizeof(float));
     }
 
     mat4_invert(viewMatrix);
     lovrPassSetViewMatrix(state.pass, i, viewMatrix);
 
-    if (flags != 0) {
-      XrFovf* fov = &views[i].fov;
+    if (state.viewState.viewStateFlags != 0) {
+      XrFovf* fov = &state.views[i].fov;
       mat4_fov(projection, -fov->angleLeft, fov->angleRight, fov->angleUp, -fov->angleDown, state.clipNear, state.clipFar);
       lovrPassSetProjection(state.pass, i, projection);
     }
-  }
-
-  if (state.extensions.visibilityMask && state.mask) {
-    Shader* shader = lovrGraphicsGetDefaultShader(SHADER_MASK);
-    lovrPassPush(state.pass, STACK_STATE);
-    lovrPassSetShader(state.pass, shader);
-    lovrPassSetColor(state.pass, (float[4]) { 0.f, 0.f, 0.f, 1.f });
-    if (!shader || !lovrPassDrawMesh(state.pass, state.mask, NULL, 1)) {
-      lovrLog(LOG_WARN, "XR", "Failed to draw headset mask: %s", lovrGetError());
-      lovrRelease(state.mask, lovrMeshDestroy);
-      state.mask = NULL;
-    }
-    lovrPassPop(state.pass, STACK_STATE);
   }
 
   *pass = state.pass;
@@ -3467,7 +3683,7 @@ static bool openxrHeadsetSubmit(void) {
     // Background layer
     if (state.backgroundReady && state.swapchains[SWAPCHAIN_BACKGROUND].handle) {
       layers[info.layerCount++] = (const XrCompositionLayerBaseHeader*) &state.background.header;
-      state.background.header.space = state.referenceSpace;
+      state.background.header.space = state.origin;
       if (!lovrSwapchainRelease(&state.swapchains[SWAPCHAIN_BACKGROUND])) return false;
     }
 
@@ -3498,7 +3714,7 @@ static bool openxrHeadsetSubmit(void) {
         state.layer.layerFlags = 0;
       }
 
-      state.layer.space = state.referenceSpace;
+      state.layer.space = state.origin;
 
       layers[info.layerCount++] = (const XrCompositionLayerBaseHeader*) &state.layer;
     }
@@ -3508,7 +3724,7 @@ static bool openxrHeadsetSubmit(void) {
       Layer* layer = state.layers[i];
 
       layers[info.layerCount++] = (const XrCompositionLayerBaseHeader*) &layer->header;
-      layer->header.space = layer->origin >= MAX_DEVICES ? state.referenceSpace : state.spaces[layer->origin];
+      layer->header.space = layer->origin >= MAX_DEVICES ? state.origin : state.spaces[layer->origin];
       if (!lovrSwapchainRelease(&layer->swapchain)) return false;
 
       // Stereo layers require 2 composition layers (gr?).  We make a temporary copy of the layer's
@@ -3954,6 +4170,7 @@ static bool lovrSwapchainInit(Swapchain* swapchain, uint32_t width, uint32_t hei
   bool cube = flags & CUBE;
   bool immutable = flags & STATIC;
   bool foveated = flags & FOVEATED && state.extensions.foveation;
+  bool subsampled = foveated && state.extensions.vulkanSwapchainInfo && state.config.compressedFoveation;
   bool hdr = flags & HDR && state.hdr;
 
   XrSwapchainCreateInfo info = {
@@ -3979,6 +4196,18 @@ static bool lovrSwapchainInit(Swapchain* swapchain, uint32_t width, uint32_t hei
     info.next = &foveation;
   }
 
+  XrVulkanSwapchainCreateInfoMETA vulkanCreateInfo = {
+    .type = XR_TYPE_VULKAN_SWAPCHAIN_CREATE_INFO_META,
+    .additionalCreateFlags =
+      (foveated && subsampled ? VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT : 0) |
+      (foveated && state.extensions.foveationEyeTracked ? VK_IMAGE_CREATE_FRAGMENT_DENSITY_MAP_OFFSET_BIT_EXT : 0)
+  };
+
+  if (state.extensions.vulkanSwapchainInfo && vulkanCreateInfo.additionalCreateFlags) {
+    vulkanCreateInfo.next = info.next;
+    info.next = &vulkanCreateInfo;
+  }
+
   XrSwapchainCreateInfoColorSpaceSONY colorSpace = {
     .type = XR_TYPE_SWAPCHAIN_CREATE_INFO_COLOR_SPACE_SONY,
     .colorSpace = XR_COLOR_SPACE_BT2020_PQ_SONY
@@ -4002,8 +4231,10 @@ static bool lovrSwapchainInit(Swapchain* swapchain, uint32_t width, uint32_t hei
 #endif
   } else {
     info.usageFlags |= XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-    info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
-    info.usageFlags |= XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    if (!subsampled) {
+      info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+      info.usageFlags |= XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    }
 #ifdef LOVR_VK
     info.format = hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_SRGB;
 #endif
@@ -4043,7 +4274,7 @@ static bool lovrSwapchainInit(Swapchain* swapchain, uint32_t width, uint32_t hei
       .width = width,
       .height = height,
       .layers = view ? state.viewCount : ((cube ? 6 : 1) << stereo),
-      .usage = TEXTURE_RENDER | TEXTURE_TRANSFER | (depth ? 0 : TEXTURE_SAMPLE),
+      .usage = TEXTURE_RENDER | (subsampled || depth ? 0 : TEXTURE_TRANSFER | TEXTURE_SAMPLE),
       .handle = (uintptr_t) images[i].image,
       .label = "OpenXR Swapchain",
       .xr = true
@@ -4275,32 +4506,6 @@ static bool updateViewSize(void) {
   return true;
 }
 
-static XrViewStateFlags locateViews(XrView views[4], uint32_t* count) {
-  *count = 0;
-  if (state.frameState.predictedDisplayTime <= 0 || state.trackingInvalidated) {
-    return 0;
-  }
-
-  XrViewLocateInfo viewLocateInfo = {
-    .type = XR_TYPE_VIEW_LOCATE_INFO,
-    .viewConfigurationType = state.viewConfiguration,
-    .displayTime = state.frameState.predictedDisplayTime,
-    .space = state.referenceSpace
-  };
-
-  for (uint32_t i = 0; i < 4; i++) {
-    views[i].type = XR_TYPE_VIEW;
-    views[i].next = NULL;
-  }
-
-  XrViewState viewState = { .type = XR_TYPE_VIEW_STATE };
-  if (XR_FAILED(xrLocateViews(state.session, &viewLocateInfo, &viewState, state.viewCount, count, views))) {
-    return 0;
-  }
-
-  return viewState.viewStateFlags;
-}
-
 static bool createSwapchains(void) {
   lovrAssert(!state.stopping, "Headset session teardown is pending");
   uint32_t width = state.width;
@@ -4327,8 +4532,8 @@ static bool createSwapchains(void) {
     XrRecommendedLayerResolutionMETA resolution = { .type = XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_META };
 
     if (XR_SUCCEEDED(xrGetRecommendedLayerResolutionMETA(state.session, &info, &resolution)) && resolution.isValid) {
-      width = MAX(width, resolution.recommendedImageDimensions.width);
-      height = MAX(height, resolution.recommendedImageDimensions.height);
+      width = MAX(width, (uint32_t) resolution.recommendedImageDimensions.width);
+      height = MAX(height, (uint32_t) resolution.recommendedImageDimensions.height);
     } else {
       state.extensions.dynamicResolution = false;
     }
@@ -4389,66 +4594,28 @@ static bool createSwapchains(void) {
   return true;
 }
 
-static bool createReferenceSpace(XrTime time) {
-  if (time <= 0) {
-    return false;
-  }
+static bool createFloorSpace(XrTime time) {
+  XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
 
-  XrReferenceSpaceCreateInfo info = {
+  XrReferenceSpaceCreateInfo spaceInfo = {
     .type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO,
-    .poseInReferenceSpace = { { 0.f, 0.f, 0.f, 1.f }, { 0.f, 0.f, 0.f } }
+    .referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL,
+    .poseInReferenceSpace.orientation.w = 1.f,
+    .poseInReferenceSpace.position.y = -1.7f
   };
 
-#if defined(__linux__) && !defined(__ANDROID__)
-  if (state.monadoStage) {
-    if (state.referenceSpace && state.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE) return true;
-    info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-    if (XR_SUCCEEDED(xrCreateReferenceSpace(state.session, &info, &state.referenceSpace))) {
-      state.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-      return true;
-    }
-    state.referenceSpace = XR_NULL_HANDLE;
-    state.monadoStage = false;
-    XR(xrDestroySpace(state.recenterSpace), "xrDestroySpace");
-    state.recenterSpace = XR_NULL_HANDLE;
-    lovrLog(LOG_WARN, "XR", "openxr: recenter: stage rendering space is unavailable");
-  }
-#endif
-
-  // Only the emulated floor offset needs to be re-measured on reference space changes.
-  if (state.referenceSpace && (state.extensions.localFloor || state.config.seated)) {
-    return true;
-  }
-
-  if (state.config.seated) {
-    info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
-  } else if (state.extensions.localFloor) {
-    info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT;
-  } else if (state.spaces[DEVICE_FLOOR]) {
-    XrSpace local;
-    info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
-    XR(xrCreateReferenceSpace(state.session, &info, &local), "xrCreateReferenceSpace");
-
-    XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
-    XR(xrLocateSpace(state.spaces[DEVICE_FLOOR], local, time, &location), "xrLocateSpace");
-    xrDestroySpace(local);
-
+  if (state.origins[ORIGIN_BOUNDS]) {
+    XR(xrLocateSpace(state.origins[ORIGIN_BOUNDS], state.origins[ORIGIN_LOCAL], time, &location), "xrLocateSpace");
     if (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
-      info.poseInReferenceSpace.position.y = location.pose.position.y;
-    } else {
-      info.poseInReferenceSpace.position.y = -1.7f;
+      spaceInfo.poseInReferenceSpace.position.y = location.pose.position.y;
     }
-  } else {
-    info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
-    info.poseInReferenceSpace.position.y = -1.7f;
   }
 
-  if (state.referenceSpace) {
-    xrDestroySpace(state.referenceSpace);
-  }
-
-  XR(xrCreateReferenceSpace(state.session, &info, &state.referenceSpace), "xrCreateReferenceSpace");
-  state.referenceSpaceType = info.referenceSpaceType;
+  XrSpace space;
+  XR(xrCreateReferenceSpace(state.session, &spaceInfo, &space), "xrCreateReferenceSpace");
+  if (state.origins[ORIGIN_FLOOR]) xrDestroySpace(state.origins[ORIGIN_FLOOR]);
+  state.origins[ORIGIN_FLOOR] = space;
+  if (state.originType == ORIGIN_FLOOR) state.origin = space;
   return true;
 }
 
@@ -4602,6 +4769,8 @@ static bool loadControllerModels(void) {
       state.modelKeys[state.modelCount] = keys[i];
       state.modelCount++;
 
+      model->properties = (XrRenderModelPropertiesEXT) { .type = XR_TYPE_RENDER_MODEL_PROPERTIES_EXT };
+
       const char* gltfExtensions[] = {
         "KHR_texture_transform"
       };
@@ -4639,87 +4808,6 @@ fail:
   return false;
 }
 
-static bool loadVisibilityMask(void) {
-  XrViewConfigurationType viewConfig = state.viewConfiguration;
-  XrVisibilityMaskTypeKHR type = XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR;
-  XrVisibilityMaskKHR info = { .type = XR_TYPE_VISIBILITY_MASK_KHR };
-
-  uint32_t vertexCount = 0;
-  uint32_t indexCount = 0;
-
-  for (uint32_t i = 0; i < state.viewCount; i++) {
-    XR(xrGetVisibilityMaskKHR(state.session, viewConfig, i, type, &info), "xrGetVisibilityMask");
-    lovrCheck(UINT32_MAX - vertexCount >= info.vertexCountOutput, "Too many mask vertices");
-    lovrCheck(UINT32_MAX - indexCount >= info.indexCountOutput, "Too many mask indices");
-    vertexCount += info.vertexCountOutput;
-    indexCount += info.indexCountOutput;
-  }
-
-  if (!state.mask || lovrMeshGetVertexFormat(state.mask)->length < vertexCount) {
-    state.mask = lovrMeshCreate(&(MeshInfo) {
-      .vertexFormat = &(DataField) {
-        .name = "VertexPosition",
-        .type = TYPE_F32x3,
-        .length = vertexCount,
-        .stride = 12
-      }
-    }, NULL);
-
-    if (!state.mask) {
-      return false;
-    }
-  }
-
-  float* vertices = lovrMeshSetVertices(state.mask, 0, vertexCount);
-  info.vertices = (void*) vertices;
-  info.indices = lovrMeshSetIndices(state.mask, indexCount, TYPE_U32);
-  info.vertexCapacityInput = vertexCount;
-  info.indexCapacityInput = indexCount;
-
-  if (!info.vertices || !info.indices) {
-    lovrRelease(state.mask, lovrMeshDestroy);
-    state.mask = NULL;
-    return false;
-  }
-
-  uint32_t baseVertex = 0;
-  for (uint32_t i = 0; i < state.viewCount; i++) {
-    if (XR_FAILED(xrGetVisibilityMaskKHR(state.session, viewConfig, i, type, &info))) {
-      lovrRelease(state.mask, lovrMeshDestroy);
-      state.mask = NULL;
-      return false;
-    }
-
-    info.vertexCapacityInput -= info.vertexCountOutput;
-    info.indexCapacityInput -= info.indexCountOutput;
-
-    // Each vertex from OpenXR is 2 floats, but we store them as vec3 with z == view index
-    for (uint32_t j = 0; j < info.vertexCountOutput; j++) {
-      uint32_t index = info.vertexCountOutput - j - 1;
-      float* dst = vertices + 3 * index;
-      float* src = vertices + 2 * index;
-      dst[2] = (float) i;
-      dst[1] = src[1];
-      dst[0] = src[0];
-    }
-
-    if (i > 0) {
-      for (uint32_t j = 0; j < info.indexCountOutput; j++) {
-        info.indices[j] += baseVertex;
-      }
-    }
-
-    baseVertex += info.vertexCountOutput;
-    vertices += 3 * info.vertexCountOutput;
-    info.vertices = (void*) vertices;
-    info.indices += info.indexCountOutput;
-  }
-
-  lovrMeshSetDrawRange(state.mask, 0, indexCount);
-
-  return true;
-}
-
 #ifdef _WIN32
 #define EXPORT __declspec(dllexport)
 #else
@@ -4748,7 +4836,9 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetGetDriver = openxrHeadsetGetDriver,
   .HeadsetGetFeatures = openxrHeadsetGetFeatures,
   .HeadsetGetLayerLimit = openxrHeadsetGetLayerLimit,
-  .HeadsetIsSeated = openxrHeadsetIsSeated,
+  .HeadsetGetOrigin = openxrHeadsetGetOrigin,
+  .HeadsetGetOriginPose = openxrHeadsetGetOriginPose,
+  .HeadsetGetWorldKey = openxrHeadsetGetWorldKey,
 #if defined(__linux__) && !defined(__ANDROID__)
   .HeadsetGetRecenterStatus = openxrHeadsetGetRecenterStatus,
   .HeadsetGetRecenterSpace = openxrHeadsetGetRecenterSpace,
@@ -4770,6 +4860,8 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetSetRefreshRate = openxrHeadsetSetRefreshRate,
   .HeadsetGetFoveation = openxrHeadsetGetFoveation,
   .HeadsetSetFoveation = openxrHeadsetSetFoveation,
+  .HeadsetGetFoveationOffsets = openxrHeadsetGetFoveationOffsets,
+  .HeadsetGetMask = openxrHeadsetGetMask,
   .HeadsetIsHDR = openxrHeadsetIsHDR,
   .HeadsetIsPassthroughSupported = openxrHeadsetIsPassthroughSupported,
   .HeadsetGetPassthrough = openxrHeadsetGetPassthrough,
@@ -4780,7 +4872,6 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetGetClipDistance = openxrHeadsetGetClipDistance,
   .HeadsetSetClipDistance = openxrHeadsetSetClipDistance,
   .HeadsetGetBoundsDimensions = openxrHeadsetGetBoundsDimensions,
-  .HeadsetGetHandPose = openxrHeadsetGetHandPose,
   .HeadsetGetPose = openxrHeadsetGetPose,
   .HeadsetGetVelocity = openxrHeadsetGetVelocity,
   .HeadsetIsDown = openxrHeadsetIsDown,
@@ -4825,4 +4916,5 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetGetDisplayPeriod = openxrHeadsetGetDisplayPeriod,
   .HeadsetGetDeltaTime = openxrHeadsetGetDeltaTime,
   .HeadsetGetDepthTexture = openxrHeadsetGetDepthTexture,
+  .HeadsetGetFoveationTexture = openxrHeadsetGetFoveationTexture,
 };

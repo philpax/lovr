@@ -56,8 +56,12 @@ static struct {
   Layout* layouts;
   mtx_t lock;
   bool lockReady;
+  atomic_uint textureUploads;
+  atomic_uint glyphJobs;
+  _Atomic(char*) textureUploadError;
 } state;
 static struct { struct { void* memory; } stack; } shellThread;
+void job_spin(void) { abort(); }
 static void shellFree(void* pointer) {
   if (pointer) record("shell-free,");
   free(pointer);

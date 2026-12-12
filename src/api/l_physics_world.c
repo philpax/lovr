@@ -1,6 +1,5 @@
 #include "api.h"
 #include "physics/physics.h"
-#include "core/maf.h"
 #include "util.h"
 #include <float.h>
 #include <stdbool.h>
@@ -283,6 +282,15 @@ static int l_lovrWorldGetTags(lua_State* L) {
     lua_pushstring(L, tags[i]);
     lua_rawseti(L, -2, i + 1);
   }
+  return 1;
+}
+
+static int l_lovrWorldIsTagStatic(lua_State* L) {
+  World* world = luax_checkworld(L, 1);
+  const char* tag = luaL_checkstring(L, 2);
+  bool isStatic;
+  luax_assert(L, lovrWorldIsTagStatic(world, tag, &isStatic));
+  lua_pushboolean(L, isStatic);
   return 1;
 }
 
@@ -608,6 +616,7 @@ const luaL_Reg lovrWorld[] = {
   { "destroy", l_lovrWorldDestroy },
   { "isDestroyed", l_lovrWorldIsDestroyed },
   { "getTags", l_lovrWorldGetTags },
+  { "isTagStatic", l_lovrWorldIsTagStatic },
   { "getColliderCount", l_lovrWorldGetColliderCount },
   { "getJointCount", l_lovrWorldGetJointCount },
   { "getColliders", l_lovrWorldGetColliders },

@@ -7,12 +7,18 @@
 
 static atomic_uint ref;
 
+enum {
+  DOWN = (1 << 0),
+  PRESSED = (1 << 1),
+  RELEASED = (1 << 2)
+};
+
 static struct {
   bool keyRepeat;
-  bool prevKeyState[OS_KEY_COUNT];
-  bool keyState[OS_KEY_COUNT];
-  bool prevMouseState[8];
-  bool mouseState[8];
+  uint8_t keyState[OS_KEY_COUNT];
+  uint8_t nextKeyState[OS_KEY_COUNT];
+  uint8_t mouseState[8];
+  uint8_t nextMouseState[8];
   double mouseX;
   double mouseY;
   double scrollDelta;
@@ -20,7 +26,14 @@ static struct {
 
 static void onKey(os_button_action action, os_key key, uint32_t scancode, bool repeat, const os_key_modifiers* modifiers) {
   if (repeat && !state.keyRepeat) return;
-  state.keyState[key] = (action == BUTTON_PRESSED);
+
+  if (action == BUTTON_PRESSED) {
+    state.nextKeyState[key] |= DOWN | PRESSED;
+  } else {
+    state.nextKeyState[key] |= RELEASED;
+    state.nextKeyState[key] &= ~DOWN;
+  }
+
   lovrEventPush((Event) {
     .type = action == BUTTON_PRESSED ? EVENT_KEYPRESSED : EVENT_KEYRELEASED,
     .data.key.code = key,
@@ -41,7 +54,15 @@ static void onText(uint32_t codepoint) {
 }
 
 static void onMouseButton(int button, bool pressed) {
-  if ((size_t) button < COUNTOF(state.mouseState)) state.mouseState[button] = pressed;
+  if ((size_t) button < COUNTOF(state.mouseState)) {
+    if (pressed) {
+      state.nextMouseState[button] |= DOWN | PRESSED;
+    } else {
+      state.nextMouseState[button] |= RELEASED;
+      state.nextMouseState[button] &= ~DOWN;
+    }
+  }
+
   lovrEventPush((Event) {
     .type = pressed ? EVENT_MOUSEPRESSED : EVENT_MOUSERELEASED,
     .data.mouse.x = state.mouseX,
@@ -80,11 +101,15 @@ static void onPermission(os_permission permission, bool granted) {
   });
 }
 
-static void onQuit(void) {
+static void onFileDrop(const char* path) {
   lovrEventPush((Event) {
-    .type = EVENT_QUIT,
-    .data.quit.exitCode = 0
+    .type = EVENT_FILEDROPPED,
+    .data.drop.path = (char*) path
   });
+}
+
+static void onQuit(void) {
+  lovrEventPush((Event) { .type = EVENT_QUIT, .data.quit.display = DISPLAY_WINDOW });
 }
 
 static void onVisible(bool visible) {
@@ -110,6 +135,7 @@ bool lovrSystemInit(void) {
   os_on_mouse_button(onMouseButton);
   os_on_mouse_move(onMouseMove);
   os_on_mousewheel_move(onWheelMove);
+  os_on_file_drop(onFileDrop);
   os_on_permission(onPermission);
   os_get_mouse_position(&state.mouseX, &state.mouseY);
   lovrModuleReady(&ref);
@@ -120,6 +146,7 @@ void lovrSystemDestroy(void) {
   if (!lovrModuleRelease(&ref)) return;
   os_on_key(NULL);
   os_on_text(NULL);
+  os_on_file_drop(NULL);
   os_on_permission(NULL);
   memset(&state, 0, sizeof(state));
   lovrModuleReset(&ref);
@@ -178,22 +205,24 @@ float lovrSystemGetWindowDensity(void) {
 }
 
 void lovrSystemPollEvents(double timeout) {
-  memcpy(state.prevKeyState, state.keyState, sizeof(state.keyState));
-  memcpy(state.prevMouseState, state.mouseState, sizeof(state.mouseState));
   state.scrollDelta = 0.;
   os_poll_events(timeout);
+  memcpy(state.keyState, state.nextKeyState, sizeof(state.keyState));
+  memcpy(state.mouseState, state.nextMouseState, sizeof(state.mouseState));
+  for (size_t i = 0; i < COUNTOF(state.keyState); i++) state.nextKeyState[i] &= DOWN;
+  for (size_t i = 0; i < COUNTOF(state.mouseState); i++) state.nextMouseState[i] &= DOWN;
 }
 
 bool lovrSystemIsKeyDown(int keycode) {
-  return state.keyState[keycode];
+  return state.keyState[keycode] & DOWN;
 }
 
 bool lovrSystemWasKeyPressed(int keycode) {
-  return !state.prevKeyState[keycode] && state.keyState[keycode];
+  return state.keyState[keycode] & PRESSED;
 }
 
 bool lovrSystemWasKeyReleased(int keycode) {
-  return state.prevKeyState[keycode] && !state.keyState[keycode];
+  return state.keyState[keycode] & RELEASED;
 }
 
 bool lovrSystemHasKeyRepeat(void) {
@@ -211,17 +240,17 @@ void lovrSystemGetMousePosition(double* x, double* y) {
 
 bool lovrSystemIsMouseDown(int button) {
   if ((size_t) button > COUNTOF(state.mouseState)) return false;
-  return state.mouseState[button];
+  return state.mouseState[button] & DOWN;
 }
 
 bool lovrSystemWasMousePressed(int button) {
   if ((size_t) button > COUNTOF(state.mouseState)) return false;
-  return !state.prevMouseState[button] && state.mouseState[button];
+  return state.mouseState[button] & PRESSED;
 }
 
 bool lovrSystemWasMouseReleased(int button) {
   if ((size_t) button > COUNTOF(state.mouseState)) return false;
-  return state.prevMouseState[button] && !state.mouseState[button];
+  return state.mouseState[button] & RELEASED;
 }
 
 MouseMode lovrSystemGetMouseMode(void) {

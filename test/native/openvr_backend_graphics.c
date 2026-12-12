@@ -107,6 +107,7 @@ bool gpu_quiesce_locked(void) { return !prepareFails; }
 void gpu_flush_deferred(void) { deferredDestroys = 0; drainCalls++; }
 void gpu_flush_deferred_after_idle(void) { deferredDestroys = 0; drainCalls++; }
 bool lovrHeadsetIsActive(void) { return true; }
+const float* lovrHeadsetGetFoveationOffsets(void) { return NULL; }
 double lovrHeadsetGetDisplayTime(void) { return 0.; }
 
 static unsigned frameWaits, graphicsEvent, overlayPolls;
@@ -188,8 +189,8 @@ static gpu_pipeline_info recordedPipeline;
 static Camera uploadedCameras[2];
 static uint32_t cameraOffset;
 
-bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info, bool* slow) {
-  (void) pipeline;
+bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_program_info* program, gpu_pipeline_info* info, bool* slow) {
+  (void) pipeline; (void) program;
   pipelineCreates++;
   recordedPipeline = *info;
   if (slow) *slow = false;
@@ -213,8 +214,8 @@ void gpu_render_begin(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writ
   renderBegins++;
   insideRender = true;
 }
-void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps) {
-  (void) stream; (void) canvas; (void) timestamps;
+void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps, int32_t* offsets, uint32_t offsetCount) {
+  (void) stream; (void) canvas; (void) timestamps; (void) offsets; (void) offsetCount;
   if (!insideRender) abort();
   renderEnds++;
   insideRender = false;
@@ -428,7 +429,7 @@ static bool retainedGraphics(void) {
   textureDestroys = 0;
   prepareFails = false;
   memset(&vrState, 0, sizeof(vrState));
-  HeadsetConfig config = { .overlay = true, .supersample = 1.f };
+  HeadsetConfig config = { .overlay = true, .origin = ORIGIN_FLOOR, .supersample = 1.f };
   CHECK(init(&config) && connect() && start());
   vrState.runtime.overlay = &runtimeAPI;
   Texture* probe = rootTexture();
@@ -516,7 +517,7 @@ static bool panelCanvas(void) {
   runtimeAlive = true;
   prepareFails = runtimeHideFails = runtimeDestroyFails = false;
   memset(&vrState, 0, sizeof(vrState));
-  HeadsetConfig config = { .overlay = true, .stencil = true, .antialias = true, .supersample = 1.f };
+  HeadsetConfig config = { .overlay = true, .origin = ORIGIN_FLOOR, .stencil = true, .antialias = true, .supersample = 1.f };
   CHECK(init(&config) && connect() && start());
   vrState.runtime.overlay = &runtimeAPI;
   Texture* probe = rootTexture();
@@ -590,7 +591,7 @@ static bool sceneCanvas(void) {
   projectionCreates = failProjectionCreate = sceneCopies = sceneSubmissions = 0;
   prepareFails = runtimeHideFails = runtimeDestroyFails = false;
   memset(&vrState, 0, sizeof(vrState));
-  HeadsetConfig config = { .overlay = true, .stencil = true, .antialias = sceneSamples > 1, .supersample = 1.f };
+  HeadsetConfig config = { .overlay = true, .origin = ORIGIN_FLOOR, .stencil = true, .antialias = sceneSamples > 1, .supersample = 1.f };
   CHECK(init(&config) && connect() && start());
   vrState.runtime.overlay = &runtimeAPI;
   Texture* probe = rootTexture();
@@ -882,24 +883,26 @@ static bool sceneCanvas(void) {
   CHECK(frameTiming(&timing) && timing.compositor.reprojecting);
   vrState.runtime.compositor = NULL;
   // Foveation needs the density map extension, which this GPU reports only once the test grants it.
-  FoveationLevel level; bool dynamic;
+  FoveationLevel level; bool dynamic; FoveationMode mode;
   state.features.foveation = false;
   state.limits.foveationTexelSize[0] = state.limits.foveationTexelSize[1] = 0;
   CHECK(!setFoveationOverlay(true) && !getFoveationOverlay() && setFoveationOverlay(false));
   gazeQueries = 0;
-  CHECK(!setFoveation(FOVEATION_HIGH, true));
-  getFoveation(&level, &dynamic);
+  CHECK(!setFoveation(FOVEATION_HIGH, true, FOVEATION_EYE_TRACKED));
+  getFoveation(&level, &dynamic, &mode);
   CHECK(level == FOVEATION_NONE && !dynamic && !pass->canvas.foveation && gazeQueries == 0);
   state.features.foveation = true;
   state.limits.foveationTexelSize[0] = state.limits.foveationTexelSize[1] = 16;
-  CHECK(setFoveation(FOVEATION_HIGH, true));
-  getFoveation(&level, &dynamic);
+  CHECK(setFoveation(FOVEATION_HIGH, true, FOVEATION_EYE_TRACKED));
+  getFoveation(&level, &dynamic, &mode);
   CHECK(level == FOVEATION_HIGH && dynamic);
   CHECK(setFoveationOverlay(true) && getFoveationOverlay() && setFoveationOverlay(false) && !getFoveationOverlay());
   sceneCopies = sceneSubmissions = 0;
   CHECK(update() && scenePass(&repeated) && repeated == pass);
   Texture* map = vrState.scene.foveation;
   CHECK(map && pass->canvas.foveation == map && !pass->canvas.stereoFoveation && !pass->canvas.stereo);
+  Texture* shared;
+  CHECK(foveationTexture(&shared) && shared == map);
   CHECK(pass->target.foveation == map->gpu && pass->pipeline->info.viewCount == 2 && pass->pipeline->info.foveated);
   CHECK(map->info.type == TEXTURE_ARRAY && map->info.format == FORMAT_RG8 && map->info.layers == 2 && map->ref == 2);
   CHECK(map->info.width == (sceneWidth + 15) / 16 && map->info.height == (sceneHeight + 15) / 16);
@@ -912,8 +915,8 @@ static bool sceneCanvas(void) {
   for (unsigned tracked = 0; tracked < 2; tracked++) {
     gazeTracked = tracked != 0;
     for (FoveationLevel requested = FOVEATION_LOW; requested <= FOVEATION_HIGH; requested++) {
-      CHECK(setFoveation(requested, tracked != 0));
-      getFoveation(&level, &dynamic);
+      CHECK(setFoveation(requested, tracked != 0, FOVEATION_EYE_TRACKED));
+      getFoveation(&level, &dynamic, &mode);
       CHECK(level == requested && dynamic == (tracked != 0));
       CHECK(setFoveationOverlay(true));
       foveationUploads = diagnosticDraws = 0;
@@ -946,12 +949,21 @@ static bool sceneCanvas(void) {
   }
   gazeTracked = true;
   unsigned queries = gazeQueries;
-  CHECK(setFoveation(FOVEATION_NONE, true));
-  getFoveation(&level, &dynamic);
-  CHECK(level == FOVEATION_NONE && !dynamic);
+  // Fixed foveation ignores the gaze, even when the runtime tracks it.
+  CHECK(setFoveation(FOVEATION_HIGH, true, FOVEATION_FIXED));
+  getFoveation(&level, &dynamic, &mode);
+  CHECK(level == FOVEATION_HIGH && mode == FOVEATION_FIXED);
+  foveationUploads = 0;
+  sceneCopies = sceneSubmissions = 0;
+  CHECK(update() && scenePass(&repeated) && foveationUploads == 2 && gazeQueries == queries);
+  CHECK(submit());
+  CHECK(setFoveation(FOVEATION_NONE, true, FOVEATION_EYE_TRACKED));
+  getFoveation(&level, &dynamic, &mode);
+  CHECK(level == FOVEATION_NONE && !dynamic && mode == FOVEATION_FIXED);
   foveationUploads = 0;
   sceneCopies = sceneSubmissions = 0;
   CHECK(update() && scenePass(&repeated) && !pass->canvas.foveation && !pass->canvas.stereoFoveation && !pass->target.foveation);
+  CHECK(foveationTexture(&shared) && !shared);
   CHECK(foveationUploads == 0 && gazeQueries == queries && submit());
   for (unsigned failure = 0; failure < 2; failure++) {
     activeInputPose = true;
@@ -1118,7 +1130,7 @@ static bool inputCleared(void) {
 }
 static bool inputTransitions(void) {
   memset(&vrState, 0, sizeof(vrState));
-  HeadsetConfig config = { .overlay = true, .supersample = 1.f };
+  HeadsetConfig config = { .overlay = true, .origin = ORIGIN_FLOOR, .supersample = 1.f };
   CHECK(init(&config) && connect() && start());
   vrState.runtime.system = &runtimeSystem;
   vrState.runtime.overlay = &runtimeAPI;
@@ -1230,7 +1242,7 @@ static bool singleSampleScene(void) {
 
 static bool inputWithoutHeadsetTiming(void) {
   memset(&vrState, 0, sizeof(vrState));
-  HeadsetConfig config = { .overlay = true, .supersample = 1.f };
+  HeadsetConfig config = { .overlay = true, .origin = ORIGIN_FLOOR, .supersample = 1.f };
   CHECK(init(&config) && connect() && start());
   vrState.runtime.system = &runtimeSystem;
   vrState.runtime.overlay = &runtimeAPI;

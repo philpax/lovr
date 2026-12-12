@@ -43,6 +43,7 @@ struct gpu_bundle {
 
 struct gpu_pipeline {
   WGpuObjectBase handle;
+  uint8_t stencilReference;
 };
 
 struct gpu_tally {
@@ -469,13 +470,6 @@ bool gpu_layout_init(gpu_layout* layout, gpu_layout_info* info) {
     [GPU_SLOT_TREE] = WGPU_BIND_GROUP_LAYOUT_TYPE_INVALID // Not supported
   };
 
-  static const WGPU_BUFFER_BINDING_TYPE bufferTypes[] = {
-    [GPU_SLOT_UNIFORM_BUFFER] = WGPU_BUFFER_BINDING_TYPE_UNIFORM,
-    [GPU_SLOT_STORAGE_BUFFER] = WGPU_BUFFER_BINDING_TYPE_STORAGE,
-    [GPU_SLOT_UNIFORM_BUFFER_DYNAMIC] = WGPU_BUFFER_BINDING_TYPE_UNIFORM,
-    [GPU_SLOT_STORAGE_BUFFER_DYNAMIC] = WGPU_BUFFER_BINDING_TYPE_STORAGE
-  };
-
   static const WGPU_STORAGE_TEXTURE_ACCESS storageAccesses[] = {
     [GPU_READ_ONLY] = WGPU_STORAGE_TEXTURE_ACCESS_READ_ONLY,
     [GPU_WRITE_ONLY] = WGPU_STORAGE_TEXTURE_ACCESS_WRITE_ONLY,
@@ -502,12 +496,19 @@ bool gpu_layout_init(gpu_layout* layout, gpu_layout_info* info) {
 
     switch (info->slots[i].type) {
       case GPU_SLOT_UNIFORM_BUFFER_DYNAMIC:
-      case GPU_SLOT_STORAGE_BUFFER_DYNAMIC:
         entries[i].layout.buffer.hasDynamicOffset = true;
         /* fallthrough */
       case GPU_SLOT_UNIFORM_BUFFER:
+        entries[i].layout.buffer.type = WGPU_BUFFER_BINDING_TYPE_UNIFORM;
+        break;
+
+      case GPU_SLOT_STORAGE_BUFFER_DYNAMIC:
+        entries[i].layout.buffer.hasDynamicOffset = true;
+        /* fallthrough */
       case GPU_SLOT_STORAGE_BUFFER:
-        entries[i].layout.buffer.type = bufferTypes[slot->type];
+        entries[i].layout.buffer.type = info->slots[i].storageAccess == GPU_READ_ONLY ?
+          WGPU_BUFFER_BINDING_TYPE_READ_ONLY_STORAGE :
+          WGPU_BUFFER_BINDING_TYPE_STORAGE;
         break;
 
       case GPU_SLOT_TEXTURE_WITH_SAMPLER:
@@ -646,7 +647,7 @@ void gpu_bundle_write(gpu_bundle** bundles, gpu_bundle_info* infos, uint32_t cou
 
 // Pipeline
 
-bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info, bool* slow) {
+bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_program_info* program, gpu_pipeline_info* info, bool* slow) {
   static const WGPU_PRIMITIVE_TOPOLOGY topologies[] = {
     [GPU_DRAW_POINTS] = WGPU_PRIMITIVE_TOPOLOGY_POINT_LIST,
     [GPU_DRAW_LINES] = WGPU_PRIMITIVE_TOPOLOGY_LINE_LIST,
@@ -666,7 +667,7 @@ bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info,
     [GPU_TYPE_UN8] = WGPU_VERTEX_FORMAT_UNORM8,
     [GPU_TYPE_UN8x2] = WGPU_VERTEX_FORMAT_UNORM8X2,
     [GPU_TYPE_UN8x4] = WGPU_VERTEX_FORMAT_UNORM8X4,
-    [GPU_TYPE_SN10x3] = WGPU_VERTEX_FORMAT_UNORM10_10_10_2, // TODO
+    [GPU_TYPE_SN10x3] = WGPU_VERTEX_FORMAT_SNORM10_10_10_2,
     [GPU_TYPE_UN10x3] = WGPU_VERTEX_FORMAT_UNORM10_10_10_2,
     [GPU_TYPE_I16] = WGPU_VERTEX_FORMAT_SINT16,
     [GPU_TYPE_I16x2] = WGPU_VERTEX_FORMAT_SINT16X2,
@@ -751,9 +752,9 @@ bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info,
   };
 
   char buffer[1024];
-  WGpuPipelineConstant* constants = convertShaderFlags(info->flags, info->flagCount, buffer, sizeof(buffer));
+  WGpuPipelineConstant* constants = convertShaderFlags(program->flags, program->flagCount, buffer, sizeof(buffer));
 
-  if (info->flagCount > 0 && !constants) {
+  if (program->flagCount > 0 && !constants) {
     return setError("Too many shader flags");
   }
 
@@ -782,9 +783,9 @@ bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info,
   }
 
   WGpuVertexState vertex = {
-    .module = info->shader->handles[0],
+    .module = program->shader->handles[0],
     .entryPoint = "main",
-    .numConstants = (int) info->flagCount,
+    .numConstants = (int) program->flagCount,
     .constants = constants,
     .numBuffers = info->vertex.bufferCount,
     .buffers = vertexBuffers
@@ -847,16 +848,16 @@ bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info,
   }
 
   WGpuFragmentState fragment = {
-    .module = info->shader->handles[1],
+    .module = program->shader->handles[1],
     .entryPoint = "main",
-    .numConstants = (int) info->flagCount,
+    .numConstants = (int) program->flagCount,
     .constants = constants,
     .numTargets = info->attachmentCount,
     .targets = targets
   };
 
   WGpuRenderPipelineDescriptor pipelineInfo = {
-    .layout = info->shader->pipelineLayout,
+    .layout = program->shader->pipelineLayout,
     .vertex = vertex,
     .primitive = primitive,
     .depthStencil = depth,
@@ -869,6 +870,7 @@ bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info,
   }
 
   pipeline->handle = wgpu_device_create_render_pipeline(state.device, &pipelineInfo);
+  pipeline->stencilReference = info->stencil.value;
 
   free(constants);
 
@@ -881,19 +883,19 @@ bool gpu_pipeline_init_graphics(gpu_pipeline* pipeline, gpu_pipeline_info* info,
   return true;
 }
 
-bool gpu_pipeline_init_compute(gpu_pipeline* pipeline, gpu_compute_pipeline_info* info) {
-  WGpuShaderModule shader = info->shader->handles[0];
+bool gpu_pipeline_init_compute(gpu_pipeline* pipeline, gpu_program_info* program, const char* label) {
+  WGpuShaderModule shader = program->shader->handles[0];
   const char* entry = "main";
-  WGpuPipelineLayout layout = info->shader->pipelineLayout;
+  WGpuPipelineLayout layout = program->shader->pipelineLayout;
 
   char buffer[1024];
-  WGpuPipelineConstant* constants = convertShaderFlags(info->flags, info->flagCount, buffer, sizeof(buffer));
+  WGpuPipelineConstant* constants = convertShaderFlags(program->flags, program->flagCount, buffer, sizeof(buffer));
 
-  if (info->flagCount > 0 && !constants) {
+  if (program->flagCount > 0 && !constants) {
     return setError("Too many shader flags");
   }
 
-  pipeline->handle = wgpu_device_create_compute_pipeline(state.device, shader, entry, layout, constants, (int) info->flagCount);
+  pipeline->handle = wgpu_device_create_compute_pipeline(state.device, shader, entry, layout, constants, (int) program->flagCount);
 
   free(constants);
 
@@ -984,14 +986,14 @@ void gpu_render_begin(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writ
 
   WGpuRenderPassDepthStencilAttachment depth = {
     .view = canvas->depth.texture ? canvas->depth.texture->view : 0,
-    .depthLoadOp = canvas->depth.texture ? loadOps[canvas->depth.load] : WGPU_LOAD_OP_UNDEFINED,
-    .depthStoreOp = canvas->depth.texture ? storeOps[canvas->depth.save] : WGPU_STORE_OP_UNDEFINED,
+    .depthLoadOp = canvas->depth.texture && !canvas->depth.readonly ? loadOps[canvas->depth.load] : WGPU_LOAD_OP_UNDEFINED,
+    .depthStoreOp = canvas->depth.texture && !canvas->depth.readonly ? storeOps[canvas->depth.save] : WGPU_STORE_OP_UNDEFINED,
     .depthClearValue = canvas->depth.clear,
-    .depthReadOnly = false,
-    .stencilLoadOp = stencil ? loadOps[canvas->depth.stencilLoad] : WGPU_LOAD_OP_UNDEFINED,
-    .stencilStoreOp = stencil ? storeOps[canvas->depth.stencilSave] : WGPU_STORE_OP_UNDEFINED,
+    .depthReadOnly = canvas->depth.readonly,
+    .stencilLoadOp = stencil && !canvas->depth.readonly ? loadOps[canvas->depth.stencilLoad] : WGPU_LOAD_OP_UNDEFINED,
+    .stencilStoreOp = stencil && !canvas->depth.readonly ? storeOps[canvas->depth.stencilSave] : WGPU_STORE_OP_UNDEFINED,
     .stencilClearValue = 0,
-    .stencilReadOnly = false
+    .stencilReadOnly = canvas->depth.readonly
   };
 
   WGpuRenderPassDescriptor info = {
@@ -1012,7 +1014,7 @@ void gpu_render_begin(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writ
   stream->pass = wgpu_command_encoder_begin_render_pass(stream->commands, &info);
 }
 
-void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps) {
+void gpu_render_end(gpu_stream* stream, gpu_canvas* canvas, gpu_timestamp_writes* timestamps, int32_t* offsets, uint32_t offsetCount) {
   wgpu_render_pass_encoder_end(stream->pass);
   stream->pass = 0;
 }
@@ -1050,6 +1052,10 @@ void gpu_push_constants(gpu_stream* stream, gpu_shader* shader, void* data, uint
 
 void gpu_bind_pipeline(gpu_stream* stream, gpu_pipeline* pipeline, gpu_pipeline_type type) {
   wgpu_encoder_set_pipeline(stream->pass, pipeline->handle);
+
+  if (type == GPU_PIPELINE_GRAPHICS) {
+    wgpu_render_pass_encoder_set_stencil_reference(stream->pass, pipeline->stencilReference);
+  }
 }
 
 void gpu_bind_bundles(gpu_stream* stream, gpu_shader* shader, gpu_bundle** bundles, uint32_t first, uint32_t count, uint32_t* dynamicOffsets, uint32_t dynamicOffsetCount) {
@@ -1480,10 +1486,43 @@ bool gpu_init(gpu_config* config) {
     return setError("No WebGPU adapter available");
   }
 
-  state.device = wgpu_adapter_request_device_sync_simple(state.adapter);
+  WGPU_FEATURES_BITFIELD supports = wgpu_adapter_get_features(state.adapter);
+
+  state.device = wgpu_adapter_request_device_sync(state.adapter, &(WGpuDeviceDescriptor) {
+    .requiredFeatures =
+      WGPU_FEATURE_CORE_FEATURES_AND_LIMITS |
+      ((supports & WGPU_FEATURE_DEPTH_CLIP_CONTROL) ? WGPU_FEATURE_DEPTH_CLIP_CONTROL : 0) |
+      ((supports & WGPU_FEATURE_DEPTH32FLOAT_STENCIL8) ? WGPU_FEATURE_DEPTH32FLOAT_STENCIL8 : 0) |
+      ((supports & WGPU_FEATURE_TEXTURE_COMPRESSION_BC) ? WGPU_FEATURE_TEXTURE_COMPRESSION_BC : 0) |
+      ((supports & WGPU_FEATURE_TEXTURE_COMPRESSION_ASTC) ? WGPU_FEATURE_TEXTURE_COMPRESSION_ASTC : 0) |
+      ((supports & WGPU_FEATURE_TIMESTAMP_QUERY) ? WGPU_FEATURE_TIMESTAMP_QUERY : 0) |
+      ((supports & WGPU_FEATURE_INDIRECT_FIRST_INSTANCE) ? WGPU_FEATURE_INDIRECT_FIRST_INSTANCE : 0) |
+      ((supports & WGPU_FEATURE_SHADER_F16) ? WGPU_FEATURE_SHADER_F16 : 0) |
+      ((supports & WGPU_FEATURE_RG11B10UFLOAT_RENDERABLE) ? WGPU_FEATURE_RG11B10UFLOAT_RENDERABLE : 0) |
+      ((supports & WGPU_FEATURE_BGRA8UNORM_STORAGE) ? WGPU_FEATURE_BGRA8UNORM_STORAGE : 0) |
+      ((supports & WGPU_FEATURE_FLOAT32_FILTERABLE) ? WGPU_FEATURE_FLOAT32_FILTERABLE : 0) |
+      ((supports & WGPU_FEATURE_FLOAT32_BLENDABLE) ? WGPU_FEATURE_FLOAT32_BLENDABLE : 0) |
+      ((supports & WGPU_FEATURE_CLIP_DISTANCES) ? WGPU_FEATURE_CLIP_DISTANCES : 0) |
+      ((supports & WGPU_FEATURE_SUBGROUPS) ? WGPU_FEATURE_SUBGROUPS : 0) |
+      ((supports & WGPU_FEATURE_TEXTURE_FORMATS_TIER1) ? WGPU_FEATURE_TEXTURE_FORMATS_TIER1 : 0) |
+      ((supports & WGPU_FEATURE_TEXTURE_FORMATS_TIER2) ? WGPU_FEATURE_TEXTURE_FORMATS_TIER2 : 0),
+    // 16 vertex attributes, 1 for point size, and 2 for clip distances, when supported
+    .requiredLimits.maxInterStageShaderVariables = 16 + 1 + (supports & WGPU_FEATURE_CLIP_DISTANCES ? 2 : 0)
+  });
+
   state.queue = wgpu_device_get_queue(state.device);
 
   if (config->device) {
+    WGpuAdapterInfo info;
+    wgpu_adapter_get_info(state.adapter, &info);
+    config->device->discrete = false;
+    config->device->deviceId = 0;
+    config->device->vendorId = 0;
+    strncpy(config->device->deviceName, info.description, sizeof(config->device->deviceName));
+    config->device->deviceName[sizeof(config->device->deviceName) - 1] = '\0';
+    config->device->renderer = "WebGPU";
+    config->device->subgroupSize = info.subgroupMaxSize;
+    config->device->timestampOffset = 0;
     config->device->timestampScale = 1e-9;
   }
 
@@ -1691,11 +1730,13 @@ static void onReadback(WGpuBuffer buffer, void* userdata, WGPU_MAP_MODE_FLAGS mo
 
   uint32_t srcCursor = 0;
   uint32_t dstCursor = 0;
-  for (uint32_t i = 0; i < readback->rowCount; i++) {
-    void* dst = (char*) readback->target->data + readback->offset + dstCursor;
-    wgpu_buffer_read_mapped_range(readback->buffer, 0, srcCursor, dst, readback->rowSize);
-    srcCursor += readback->rowStride;
-    dstCursor += readback->rowSize;
+  if (wgpu_buffer_get_mapped_range(readback->buffer, 0, WGPU_MAX_SIZE) >= 0) {
+    for (uint32_t i = 0; i < readback->rowCount; i++) {
+      void* dst = (char*) readback->target->data + readback->offset + dstCursor;
+      wgpu_buffer_read_mapped_range(readback->buffer, 0, srcCursor, dst, readback->rowSize);
+      srcCursor += readback->rowStride;
+      dstCursor += readback->rowSize;
+    }
   }
 
   wgpu_buffer_unmap(readback->buffer);
