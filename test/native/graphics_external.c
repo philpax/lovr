@@ -72,6 +72,7 @@ void gpu_flush_deferred_after_idle(void) {
 }
 bool lovrHeadsetIsActive(void) { return false; }
 double lovrHeadsetGetDisplayTime(void) { return 0.; }
+const float* lovrHeadsetGetFoveationOffsets(void) { return NULL; }
 bool os_window_is_open(void) { abort(); }
 void os_window_get_size(uint32_t* width, uint32_t* height) { abort(); }
 float os_window_get_pixel_density(void) { abort(); }

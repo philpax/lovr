@@ -171,6 +171,7 @@ double os_get_time(void) { abort(); }
 #ifndef LOVR_LAYER_GRAPHICS_HARNESS
 bool lovrHeadsetIsActive(void) { abort(); }
 double lovrHeadsetGetDisplayTime(void) { abort(); }
+const float* lovrHeadsetGetFoveationOffsets(void) { abort(); }
 #endif
 double lovrTimerGetTime(void) { abort(); }
 double lovrTimerGetEpoch(void) { abort(); }
