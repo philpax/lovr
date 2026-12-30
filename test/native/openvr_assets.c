@@ -150,6 +150,22 @@ static bool directoryFailures(void) {
   return true;
 }
 
+static bool stickyDirectory(void) {
+  reset();
+  fake.failurePath = "/prefix";
+  fake.inspectStatus = OPENVR_ASSETS_OK_PATHS_NOT_PINNED;
+  fake.metadata = (OpenVRAssetMetadata) { OPENVR_ASSET_DIRECTORY, 01777, true, false };
+  CHECK(lovrOpenVRAssetsResolve(true, &provider).status == OPENVR_ASSETS_OK_PATHS_NOT_PINNED);
+  fake.metadata.trustedOwner = false;
+  CHECK(lovrOpenVRAssetsResolve(true, &provider).status == OPENVR_ASSETS_UNSAFE_PERMISSIONS);
+  reset();
+  fake.failurePath = "/prefix/lib/lovr-openvr/actions.json";
+  fake.inspectStatus = OPENVR_ASSETS_OK_PATHS_NOT_PINNED;
+  fake.metadata.permissions = 01666;
+  CHECK(lovrOpenVRAssetsResolve(true, &provider).status == OPENVR_ASSETS_UNSAFE_PERMISSIONS);
+  return true;
+}
+
 static bool relativeArtifactRejected(void) {
   const char* destinations[] = { "/original/liblovr.so", "/changed/liblovr.so" };
   for (size_t i = 0; i < 2; i++) {
@@ -191,6 +207,7 @@ int main(int argc, char** argv) {
     { "artifact_path_failures", artifactFailures },
     { "asset_file_failures", fileFailures },
     { "asset_directory_failures", directoryFailures },
+    { "sticky_directory_ancestors", stickyDirectory },
     { "relative_artifact_rejected_after_cwd_change", relativeArtifactRejected },
     { "asset_error_context", errorContext }
   };

@@ -11,6 +11,7 @@ static char* threadBody(Thread* thread, Blob* body, Variant* arguments, uint32_t
   lua_State* L = luaL_newstate();
   luaL_openlibs(L);
   luax_preload(L);
+  luax_applyluauthreadoptions(L);
 
   lua_pushcfunction(L, luax_getstack);
   int errhandler = lua_gettop(L);

@@ -56,6 +56,7 @@ local conf = {
     controllerskeleton = 'controller',
     extensions = nil
   },
+  luau = _VERSION == 'Luau' and {} or nil,
   math = {
     globals = true
   },
@@ -156,6 +157,10 @@ function lovr.boot()
   -- CLI gets a chance to use/modify conf and handle arguments
 
   if ok and cli then ok, failure = pcall(cli, conf) end
+
+  -- The standalone Luau build compiles hot functions to native code.  It reads t.luau (native, debug,
+  -- threshold, budget) here, before any module or main file loads, because only later loads are counted.
+  if arg.configureLuau then arg.configureLuau(conf.luau) end
 
   -- Boot!
 

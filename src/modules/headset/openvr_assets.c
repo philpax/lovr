@@ -235,7 +235,9 @@ static OpenVRAssetsStatus validate(const OpenVRAssetsProvider* provider, const c
   OpenVRAssetsStatus status = provider->inspect(provider->context, path, &metadata, &result->osError);
   if (status != OPENVR_ASSETS_OK_PATHS_NOT_PINNED) return status;
   if (metadata.kind == OPENVR_ASSET_LINK) return OPENVR_ASSETS_SYMLINK;
-  if (!metadata.trustedOwner || (metadata.permissions & 07022)) return OPENVR_ASSETS_UNSAFE_PERMISSIONS;
+  // Others can add entries to a sticky directory such as /tmp, but cannot rename or replace ours, and an AppImage mounts there.
+  unsigned unsafe = directory && (metadata.permissions & 01000) ? 06000 : 07022;
+  if (!metadata.trustedOwner || (metadata.permissions & unsafe)) return OPENVR_ASSETS_UNSAFE_PERMISSIONS;
   if (directory) return metadata.kind == OPENVR_ASSET_DIRECTORY ? status : OPENVR_ASSETS_NOT_DIRECTORY;
   if (metadata.kind != OPENVR_ASSET_REGULAR) return OPENVR_ASSETS_NOT_REGULAR;
   return metadata.readable ? status : OPENVR_ASSETS_NOT_READABLE;

@@ -504,7 +504,7 @@ if(LOVR_ENABLE_OPENVR)
   target_link_libraries(headset_openvr_assets_tests PRIVATE ${CMAKE_DL_LIBS})
   configure_native_test(headset_openvr_assets_tests)
   foreach(case IN ITEMS installed_action_asset_resolution artifact_path_failures asset_file_failures asset_directory_failures
-      relative_artifact_rejected_after_cwd_change asset_error_context)
+      relative_artifact_rejected_after_cwd_change asset_error_context sticky_directory_ancestors)
     add_test(NAME headset.openvr.assets.${case} COMMAND headset_openvr_assets_tests --case ${case})
     set_tests_properties(headset.openvr.assets.${case} PROPERTIES LABELS headset)
   endforeach()
