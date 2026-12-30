@@ -141,6 +141,9 @@ bool luax_luaucodegensupported(void);
 bool luax_setluauoptions(lua_State* L, int optimizationLevel, bool native);
 // Scope changes affect future compilation only; existing native functions remain bound.
 bool luax_setluauoptions_scoped(lua_State* L, int optimizationLevel, int nativeScope);
+// Options that lovr.thread states apply as they start.  A host sets them before it starts threads, and zero leaves threads unconfigured.
+void luax_setluauthreadoptions(int optimizationLevel, int nativeScope);
+void luax_applyluauthreadoptions(lua_State* L);
 // Enable before the first successful options configuration.  Repeated enable calls are idempotent.
 bool luax_enableluaumetrics(lua_State* L);
 // Sets the tiered scope's hot threshold and queue capacity; other scopes stop counting newly loaded functions.

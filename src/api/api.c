@@ -484,6 +484,26 @@ bool luax_setluauoptions_scoped(lua_State* L, int optimizationLevel, int nativeS
 #endif
 }
 
+#ifdef LOVR_USE_LUAU
+static int luauThreadOptimizationLevel;
+static int luauThreadNativeScope;
+#endif
+
+void luax_setluauthreadoptions(int optimizationLevel, int nativeScope) {
+#ifdef LOVR_USE_LUAU
+  luauThreadOptimizationLevel = optimizationLevel;
+  luauThreadNativeScope = nativeScope;
+#endif
+}
+
+void luax_applyluauthreadoptions(lua_State* L) {
+#ifdef LOVR_USE_LUAU
+  if (luauThreadOptimizationLevel != 0) {
+    luax_setluauoptions_scoped(L, luauThreadOptimizationLevel, luauThreadNativeScope);
+  }
+#endif
+}
+
 bool luax_setluautierup(lua_State* L, int threshold, int queueCapacity) {
 #if defined(LOVR_USE_LUAU) && defined(LOVR_LUAU_CODEGEN)
   if (threshold < 0 || queueCapacity < 0) return false;
