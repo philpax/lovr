@@ -1,4 +1,5 @@
 #include "openvr_foveation.h"
+#include "util.h"
 #include <math.h>
 
 typedef struct {
