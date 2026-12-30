@@ -4,6 +4,11 @@ on: [push, pull_request]
 
 env:
   CMAKE_BUILD_TYPE: ${{ github.event_name == 'pull_request' && 'Debug' || 'Release' }}
+  # The fork's features.  Each job passes the ones that its platform can build.  Code generation has no
+  # WebAssembly target, and the OpenVR backend builds for Linux and x64 Windows only.
+  LOVR_LUAU: -D LOVR_USE_LUAU=ON -D LOVR_USE_LUAJIT=OFF
+  LOVR_CODEGEN: -D LOVR_LUAU_CODEGEN=ON
+  LOVR_OPENVR: -D LOVR_ENABLE_OPENVR=ON
 
 jobs:
   windows:
@@ -18,11 +23,14 @@ jobs:
         with:
           submodules: 'recursive'
       - name: Configure
-        run: cmake -B build -D LOVR_VERSION_HASH=%GITHUB_SHA:~0,6%
+        run: cmake -B build %LOVR_LUAU% %LOVR_CODEGEN% %LOVR_OPENVR% -D LOVR_VERSION_HASH=%GITHUB_SHA:~0,6%
       - name: Build
         run: cmake --build build --config %CMAKE_BUILD_TYPE%
       - name: Test
         run: build\%CMAKE_BUILD_TYPE%\lovr test --headless
+      - name: Test Luau
+        run: build\%CMAKE_BUILD_TYPE%\lovr test\luau
+        timeout-minutes: 5
       - name: Upload
         uses: actions/upload-artifact@v7
         with:
@@ -31,6 +39,7 @@ jobs:
             build/${{ env.CMAKE_BUILD_TYPE }}/lovr.exe
             build/${{ env.CMAKE_BUILD_TYPE }}/lovrc.bat
             build/${{ env.CMAKE_BUILD_TYPE }}/*.dll
+            build/${{ env.CMAKE_BUILD_TYPE }}/lovr-openvr/
 
   linux:
     name: Linux
@@ -48,11 +57,14 @@ jobs:
         with:
           submodules: 'recursive'
       - name: Init
-        run: cmake -B build -D LOVR_BUILD_BUNDLE=ON -D LOVR_VERSION_HASH=${GITHUB_SHA::6}
+        run: cmake -B build -D LOVR_BUILD_BUNDLE=ON $LOVR_LUAU $LOVR_CODEGEN $LOVR_OPENVR -D LOVR_VERSION_HASH=${GITHUB_SHA::6}
       - name: Build
         run: cmake --build build -j
       - name: Test
         run: ./build/bin/lovr test --headless
+      - name: Test Luau
+        run: ./build/bin/lovr test/luau
+        timeout-minutes: 5
       - name: AppImage
         run: >
           curl -sOL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage &&
@@ -129,6 +141,8 @@ jobs:
           -D ANDROID_BUILD_TOOLS_VERSION=37.0.0
           -D ANDROID_KEYSTORE=key.keystore
           -D ANDROID_KEYSTORE_PASS=pass:hunter2
+          $LOVR_LUAU
+          $LOVR_CODEGEN
           -D LOVR_VERSION_HASH=${GITHUB_SHA::6}
       - name: Build
         run: cmake --build build
@@ -157,7 +171,7 @@ jobs:
       - name: Clone Tincture
         run: git clone --depth=1 --recursive https://github.com/bjornbytes/tincture deps/tincture
       - name: Init
-        run: emcmake cmake -B build -D LOVR_VERSION_HASH=${GITHUB_SHA::6}
+        run: emcmake cmake -B build $LOVR_LUAU -D LOVR_VERSION_HASH=${GITHUB_SHA::6}
       - name: Build
         run: emmake make -C build -j2
       - name: Upload
@@ -187,11 +201,14 @@ jobs:
         with:
           submodules: 'recursive'
       - name: Init
-        run: cmake -B build -D LOVR_BUILD_BUNDLE=ON -D LOVR_VERSION_HASH=${GITHUB_SHA::6}
+        run: cmake -B build -D LOVR_BUILD_BUNDLE=ON $LOVR_LUAU $LOVR_CODEGEN -D LOVR_VERSION_HASH=${GITHUB_SHA::6}
       - name: Build
         run: cmake --build build -j
       - name: Test
         run: ./build/lovr.app/Contents/MacOS/lovr test --headless
+      - name: Test Luau
+        run: ./build/lovr.app/Contents/MacOS/lovr test/luau
+        timeout-minutes: 5
       - name: Package
         run: >
           cp $VULKAN_SDK/lib/libvulkan.1.4.321.dylib build/lovr.app/Contents/MacOS/libvulkan.1.dylib &&
