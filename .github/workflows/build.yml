@@ -186,6 +186,8 @@ jobs:
 
   macos:
     name: macOS
+    # GitHub has too few macOS runners, and a job that gets none fails the whole run.
+    if: false
     runs-on: macos-latest
     steps:
       - name: Install Wulkan
