@@ -151,6 +151,7 @@ if(OPENVR_ENABLED)
     headset.openvr.assets.installed_action_asset_resolution headset.openvr.assets.artifact_path_failures
     headset.openvr.assets.asset_file_failures headset.openvr.assets.asset_directory_failures
     headset.openvr.assets.relative_artifact_rejected_after_cwd_change headset.openvr.assets.asset_error_context
+    headset.openvr.assets.sticky_directory_ancestors
     headset.openvr.assets.discovery
     headset.openvr.backend.discovery headset.openvr.backend.graphics-discovery
     headset.openvr.diagnostic.connected-oracle headset.openvr.diagnostic.identity
