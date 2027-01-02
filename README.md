@@ -103,6 +103,12 @@ On Linux, hardware-free native connection tests build with `-DLOVR_BUILD_HEADSET
 Build the `headset_native_tests` target and run `ctest --test-dir <build-directory> --output-on-failure -L headset`.
 `-DLOVR_SANITIZE=ON` instruments the native test executables on supported compilers.
 
+#### Startup resolution policy
+
+`t.headset.supersample` accepts a function in addition to the existing boolean and number values. The function runs once after the headset connection attempt and before graphics initialization. It receives a table with `backend` (`'openvr'`, `'openxr'`, or `nil`), `model`, `recommendedWidth`, and `recommendedHeight`. The dimensions are raw, unscaled per-eye render recommendations, not panel dimensions. The OpenXR dimensions are the maximum recommendation across views. Unavailable fields are `nil`; all fields are `nil` when no headset connects. OpenVR supplies the HMD model property when available. OpenXR always supplies `nil` for `model`: its system name is not guaranteed to identify the hardware model. A model-specific policy therefore cannot match an OpenXR headset through this callback.
+
+The function returns a finite positive scale or `nil` for 1. Errors stop startup. The resolved scale remains fixed across headset reconnection and graphics initialization; a new startup evaluates the function again. A configuration can replace a policy with a number or `false`. Existing boolean and number settings retain their behavior. A non-unit policy scale is incompatible with OpenXR dynamic resolution or runtime view resizing and is rejected rather than ignored. The web simulator rejects a non-unit policy scale because it does not apply supersampling.
+
 #### OpenVR coexistence on Windows
 
 From a recursive checkout, configure with an x64 C and C++ toolchain and Python available to CMake.

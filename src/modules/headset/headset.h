@@ -59,6 +59,13 @@ typedef struct {
 } HeadsetConfig;
 
 typedef struct {
+  const char* backend;
+  const char* model;
+  uint32_t width;
+  uint32_t height;
+} HeadsetResolutionInfo;
+
+typedef struct {
   bool battery;
   bool bodyTracking;
   bool cubeBackground;
@@ -211,6 +218,8 @@ void lovrHeadsetDestroy(void);
 void lovrHeadsetWillExit(void);
 bool lovrHeadsetConnect(void);
 bool lovrHeadsetIsConnected(void);
+bool lovrHeadsetGetResolutionInfo(HeadsetResolutionInfo* info);
+bool lovrHeadsetSetSupersample(float value);
 const char* lovrHeadsetGetName(void);
 const char* lovrHeadsetGetDriver(void);
 void lovrHeadsetGetFeatures(HeadsetFeatures* features);

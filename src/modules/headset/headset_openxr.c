@@ -326,6 +326,10 @@ static struct {
 
   uint32_t width;
   uint32_t height;
+  uint32_t recommendedWidth;
+  uint32_t recommendedHeight;
+  uint32_t maxWidth;
+  uint32_t maxHeight;
   float clipNear;
   float clipFar;
   float* refreshRates;
@@ -381,6 +385,7 @@ static struct {
 #endif
 
   Simulator simulator;
+  bool resolutionPolicy;
   HeadsetConfig config;
   xr_extensions extensions;
 } state;
@@ -404,6 +409,9 @@ static XrBool32 onMessage(XrDebugUtilsMessageSeverityFlagsEXT severity, XrDebugU
 static bool hasExtension(XrExtensionProperties* extensions, uint32_t count, const char* extension);
 static XrTime getCurrentXrTime(void);
 static bool updateViewSize(void);
+static bool validateResolutionPolicy(float value);
+static void applyViewSize(void);
+static uint32_t scaleDimension(uint32_t dimension, uint32_t maximum, float scale);
 static bool createSwapchains(void);
 static bool createFloorSpace(XrTime time);
 static XrAction getPoseActionForDevice(Device device);
@@ -415,6 +423,8 @@ static bool openxrHeadsetInit(HeadsetConfig* config);
 static void openxrHeadsetDestroy(void);
 static bool openxrHeadsetConnect(void);
 static bool openxrHeadsetIsConnected(void);
+static bool openxrHeadsetGetResolutionInfo(const char** model, uint32_t* width, uint32_t* height);
+static bool openxrHeadsetSetSupersample(float value);
 static const char* openxrHeadsetGetName(void);
 static const char* openxrHeadsetGetDriver(void);
 static void openxrHeadsetGetFeatures(HeadsetFeatures* features);
@@ -503,6 +513,7 @@ static bool openxrHeadsetGetFoveationTexture(struct Texture** texture);
 
 static bool openxrHeadsetInit(HeadsetConfig* config) {
   state.config = *config;
+  state.resolutionPolicy = false;
 
   if (!state.simulator.initialized) {
     if (state.config.origin != ORIGIN_LOCAL) {
@@ -748,6 +759,8 @@ OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
 
   XR_FOREACH(XR_LOAD)
   XR_FOREACH_PLATFORM(XR_LOAD)
+
+  if (state.resolutionPolicy && !validateResolutionPolicy(state.config.supersample)) goto fail;
 
   if (state.extensions.debug) {
     XrDebugUtilsMessengerCreateInfoEXT messengerInfo = {
@@ -1186,6 +1199,27 @@ static bool hasMonadoBattery(void) {
 
 static bool openxrHeadsetIsConnected(void) {
   return state.connected && !state.cleanupPending;
+}
+
+static bool openxrHeadsetGetResolutionInfo(const char** model, uint32_t* width, uint32_t* height) {
+  // systemName describes the OpenXR system and is not guaranteed to identify the hardware model.
+  *model = NULL;
+  *width = openxrHeadsetIsConnected() ? state.recommendedWidth : 0;
+  *height = openxrHeadsetIsConnected() ? state.recommendedHeight : 0;
+  return true;
+}
+
+static bool openxrHeadsetSetSupersample(float value) {
+  if (!isfinite(value) || value <= 0.f) return lovrSetError("OpenXR supersample must be finite and positive");
+  if (state.cleanupPending || state.stopping || state.session || state.simulator.texture || state.simulator.pass ||
+      state.pass || state.swapchains[0].handle || state.swapchains[1].handle || state.swapchains[2].handle) {
+    return lovrSetError("OpenXR supersample must be resolved before session allocation");
+  }
+  if (openxrHeadsetIsConnected() && !validateResolutionPolicy(value)) return false;
+  state.config.supersample = value;
+  state.resolutionPolicy = true;
+  if (openxrHeadsetIsConnected()) applyViewSize();
+  return true;
 }
 
 static const char* openxrHeadsetGetName(void) {
@@ -1925,8 +1959,13 @@ static void openxrHeadsetGetDisplayDimensions(uint32_t* width, uint32_t* height)
     *height = state.height;
   } else {
     lovrSystemGetWindowSize(width, height);
-    *width *= state.config.supersample;
-    *height *= state.config.supersample;
+    if (state.resolutionPolicy) {
+      *width = scaleDimension(*width, UINT32_MAX, state.config.supersample);
+      *height = scaleDimension(*height, UINT32_MAX, state.config.supersample);
+    } else {
+      *width *= state.config.supersample;
+      *height *= state.config.supersample;
+    }
   }
 }
 
@@ -4415,11 +4454,13 @@ static bool openxrDisconnect(void) {
 #endif
   lovrFree(state.blendModes);
   HeadsetConfig config = state.config;
+  bool resolutionPolicy = state.resolutionPolicy;
   Simulator simulator = state.simulator;
   float clipNear = state.clipNear;
   float clipFar = state.clipFar;
   memset(&state, 0, sizeof(state));
   state.config = config;
+  state.resolutionPolicy = resolutionPolicy;
   state.simulator = simulator;
   state.clipNear = clipNear;
   state.clipFar = clipFar;
@@ -4495,15 +4536,39 @@ static bool updateViewSize(void) {
     recommendedHeight = MAX(recommendedHeight, views[i].recommendedImageRectHeight);
   }
 
-  if (state.extensions.dynamicResolution || state.extensions.resize) {
-    state.width = recommendedWidth;
-    state.height = recommendedHeight;
-  } else {
-    state.width = MIN(recommendedWidth * state.config.supersample, maxWidth);
-    state.height = MIN(recommendedHeight * state.config.supersample, maxHeight);
-  }
-
+  state.recommendedWidth = recommendedWidth;
+  state.recommendedHeight = recommendedHeight;
+  state.maxWidth = maxWidth;
+  state.maxHeight = maxHeight;
+  applyViewSize();
   return true;
+}
+
+static bool validateResolutionPolicy(float value) {
+  if (value != 1.f && (state.extensions.dynamicResolution || state.extensions.resize)) {
+    return lovrSetError("OpenXR non-unit supersample policy is incompatible with dynamic resolution or view resize");
+  }
+  return true;
+}
+
+static void applyViewSize(void) {
+  // Dynamic resolution and resize use the runtime's dimensions instead of supersampling.
+  if (state.extensions.dynamicResolution || state.extensions.resize) {
+    state.width = state.recommendedWidth;
+    state.height = state.recommendedHeight;
+  } else if (state.resolutionPolicy) {
+    state.width = scaleDimension(state.recommendedWidth, state.maxWidth, state.config.supersample);
+    state.height = scaleDimension(state.recommendedHeight, state.maxHeight, state.config.supersample);
+  } else {
+    state.width = MIN(state.recommendedWidth * state.config.supersample, state.maxWidth);
+    state.height = MIN(state.recommendedHeight * state.config.supersample, state.maxHeight);
+  }
+}
+
+static uint32_t scaleDimension(uint32_t dimension, uint32_t maximum, float scale) {
+  if (!dimension || !maximum) return 0;
+  double scaled = (double) dimension * scale;
+  return (uint32_t) MAX(1., MIN(scaled, maximum));
 }
 
 static bool createSwapchains(void) {
@@ -4832,6 +4897,8 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetDisconnect = openxrDisconnect,
   .HeadsetConnect = openxrHeadsetConnect,
   .HeadsetIsConnected = openxrHeadsetIsConnected,
+  .HeadsetGetResolutionInfo = openxrHeadsetGetResolutionInfo,
+  .HeadsetSetSupersample = openxrHeadsetSetSupersample,
   .HeadsetGetName = openxrHeadsetGetName,
   .HeadsetGetDriver = openxrHeadsetGetDriver,
   .HeadsetGetFeatures = openxrHeadsetGetFeatures,

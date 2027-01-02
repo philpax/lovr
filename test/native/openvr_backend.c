@@ -673,6 +673,129 @@ static bool actualExit(void) {
   return true;
 }
 
+static unsigned modelQueries;
+static bool modelAvailable;
+static const char* modelValue;
+static uint32_t OPENVR_FNTABLE_CALLTYPE resolutionModel(TrackedDeviceIndex_t device, ETrackedDeviceProperty property,
+    char* value, uint32_t capacity, ETrackedPropertyError* error) {
+  if (device != k_unTrackedDeviceIndex_Hmd || property != ETrackedDeviceProperty_Prop_ModelNumber_String) abort();
+  modelQueries++;
+  if (!modelAvailable) {
+    *error = ETrackedPropertyError_TrackedProp_UnknownProperty;
+    return 0;
+  }
+  uint32_t size = (uint32_t) strlen(modelValue) + 1;
+  if (capacity < size) {
+    *error = ETrackedPropertyError_TrackedProp_BufferTooSmall;
+    return size;
+  }
+  memcpy(value, modelValue, size);
+  *error = ETrackedPropertyError_TrackedProp_Success;
+  return size;
+}
+static uint32_t recommendedWidth, recommendedHeight;
+static void OPENVR_FNTABLE_CALLTYPE resolutionDimensions(uint32_t* width, uint32_t* height) {
+  *width = recommendedWidth; *height = recommendedHeight;
+}
+static bool testResolutionInfo(void) {
+  memset(&state, 0, sizeof(state));
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo);
+  const char* model = "sentinel";
+  uint32_t width = 1, height = 1;
+  CHECK(!lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(!model && !width && !height);
+  begin();
+  model = "sentinel"; width = height = 1;
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(!model && !width && !height);
+  CHECK(!lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(NULL, &width, &height));
+  CHECK(!width && !height);
+  model = "sentinel"; height = 1;
+  CHECK(!lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, NULL, &height));
+  CHECK(!model && !height);
+  model = "sentinel"; width = 1;
+  CHECK(!lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, NULL));
+  CHECK(!model && !width);
+  struct VR_IVRSystem_FnTable system = { .GetStringTrackedDeviceProperty = resolutionModel,
+    .GetRecommendedRenderTargetSize = resolutionDimensions };
+  state.runtime.system = &system;
+  modelQueries = 0; modelAvailable = false; modelValue = "test headset";
+  recommendedWidth = 1234; recommendedHeight = 987;
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(!model && width == 1234 && height == 987 && modelQueries == 1);
+  modelAvailable = true;
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(model && !strcmp(model, "test headset") && modelQueries > 1);
+  unsigned cachedQueries = modelQueries;
+  const char* stable = model;
+  modelValue = "changed headset";
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(model == stable && !strcmp(stable, "test headset") && modelQueries == cachedQueries);
+  recommendedWidth = 0;
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height) && !width && !height);
+  recommendedWidth = 1234; recommendedHeight = 0;
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height) && !width && !height);
+  system.GetRecommendedRenderTargetSize = NULL;
+  width = height = 1;
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height) && !width && !height);
+  CHECK(disconnect());
+  model = "sentinel"; width = height = 1;
+  CHECK(!lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(!model && !width && !height);
+  CHECK(connect());
+  state.runtime.system = &system;
+  CHECK(lovrHeadsetOpenVROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(model && !strcmp(model, "changed headset") && modelQueries > cachedQueries);
+  CHECK(disconnect());
+  return true;
+}
+
+static bool testSetSupersample(void) {
+  memset(&state, 0, sizeof(state));
+  CHECK(lovrHeadsetOpenVROps.HeadsetSetSupersample);
+  CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(2.f));
+  HeadsetConfig config = { .overlay = true, .supersample = 1.f };
+  CHECK(init(&config));
+  CHECK(lovrHeadsetOpenVROps.HeadsetSetSupersample(1.5f) && state.config.supersample == 1.5f);
+  float invalid[] = { 0.f, -1.f, NAN, INFINITY, -INFINITY };
+  for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+    CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(invalid[i]));
+    CHECK(state.config.supersample == 1.5f);
+  }
+  CHECK(connect());
+  struct VR_IVRSystem_FnTable system = { .GetRecommendedRenderTargetSize = resolutionDimensions };
+  state.runtime.system = &system;
+  recommendedWidth = 1024; recommendedHeight = 512;
+  float boundsInvalid[] = { 1e-20f, 1e20f, 1.f / 1024.f, 8388608.f };
+  for (unsigned i = 0; i < sizeof(boundsInvalid) / sizeof(boundsInvalid[0]); i++) {
+    CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(boundsInvalid[i]));
+    CHECK(state.config.supersample == 1.5f);
+  }
+  CHECK(lovrHeadsetOpenVROps.HeadsetSetSupersample(1.f / 512.f));
+  CHECK(lovrHeadsetOpenVROps.HeadsetSetSupersample(4194303.75f));
+  CHECK(lovrHeadsetOpenVROps.HeadsetSetSupersample(.75f) && state.config.supersample == .75f);
+  state.stopping = true;
+  CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(2.f) && state.config.supersample == .75f);
+  state.stopping = false;
+  state.scene.captured = true;
+  CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(2.f) && state.config.supersample == .75f);
+  state.scene.captured = false;
+  state.scene.texture = (Texture*) &state;
+  CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(2.f) && state.config.supersample == .75f);
+  state.scene.texture = NULL;
+  for (unsigned slot = 0; slot < SCENE_OUTPUTS; slot++) {
+    for (unsigned eye = 0; eye < 2; eye++) {
+      state.scene.output[slot][eye] = (Texture*) &state;
+      CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(2.f) && state.config.supersample == .75f);
+      state.scene.output[slot][eye] = NULL;
+    }
+  }
+  CHECK(disconnect());
+  destroy();
+  CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(2.f));
+  return true;
+}
+
 static bool invalidScale(void) {
   float scales[] = { 0.f, -1.f, NAN, INFINITY };
   for (unsigned i = 0; i < sizeof(scales) / sizeof(scales[0]); i++) {
@@ -702,6 +825,8 @@ int main(int argc, char** argv) {
     { "openvr.backend.stereo-immutable-transport", stereoTransport },
     { "openvr.backend.borrowed-config", borrowedConfig },
     { "openvr.backend.invalid-scale", invalidScale },
+    { "openvr.backend.resolution-info", testResolutionInfo },
+    { "openvr.backend.set-supersample", testSetSupersample },
     { "openvr.backend.connection-transaction", connectionTransaction },
     { "openvr.backend.snapshot-routes", snapshotRoutes },
     { "openvr.backend.asymmetric-view-angles", asymmetricViewAngles },

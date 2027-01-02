@@ -1,4 +1,5 @@
 #include "test.h"
+#include <float.h>
 #define lovrHeadsetValidateRuntimeManifest mockValidateRuntimeManifest
 #include "../../src/modules/headset/headset_openxr.c"
 #undef lovrHeadsetValidateRuntimeManifest
@@ -213,7 +214,9 @@ static XrResult XRAPI_CALL mockInitializeLoader(const XrLoaderInitInfoBaseHeader
 static bool overlay, extended, failDestroy, failActionDestroy, failSystem, failCreate, failEnumeration, failBlend;
 static unsigned instances, destructions, sessions, suggestions, generation;
 static uint32_t handBindings;
+static XrViewConfigurationView viewSizes[2];
 static bool withoutMicrogestures, gaze, enabledOverlay, enabledGaze, populatedProperties;
+static bool dynamicResolution, resize;
 
 static XrResult XRAPI_CALL mockDestroyInstance(XrInstance instance) {
   if (failDestroy) return XR_ERROR_RUNTIME_FAILURE;
@@ -243,8 +246,10 @@ static XrResult XRAPI_CALL mockViews(XrInstance instance, XrSystemId system, uin
 static XrResult XRAPI_CALL mockViewSizes(XrInstance instance, XrSystemId system, XrViewConfigurationType type, uint32_t capacity, uint32_t* count, XrViewConfigurationView* views) {
   *count = 2;
   if (views) for (unsigned i = 0; i < 2; i++) {
-    views[i].maxImageRectWidth = views[i].maxImageRectHeight = 1024;
-    views[i].recommendedImageRectWidth = views[i].recommendedImageRectHeight = 512;
+    views[i].maxImageRectWidth = viewSizes[i].maxImageRectWidth;
+    views[i].maxImageRectHeight = viewSizes[i].maxImageRectHeight;
+    views[i].recommendedImageRectWidth = viewSizes[i].recommendedImageRectWidth;
+    views[i].recommendedImageRectHeight = viewSizes[i].recommendedImageRectHeight;
   }
   return XR_SUCCESS;
 }
@@ -273,12 +278,14 @@ static XrResult XRAPI_CALL mockResult(XrInstance instance, XrResult result, char
 
 XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char* name, uint32_t capacity, uint32_t* count, XrExtensionProperties* properties) {
   const char* names[] = { "XR_EXTX_overlay", "XR_EXT_hand_interaction", "XR_EXT_palm_pose", "XR_META_hand_tracking_microgestures" };
-  *count = overlay + (extended ? (withoutMicrogestures ? 2 : 3) : 0) + gaze;
+  *count = overlay + (extended ? (withoutMicrogestures ? 2 : 3) : 0) + gaze + dynamicResolution + resize;
   if (properties) {
     if (failEnumeration) return XR_ERROR_RUNTIME_FAILURE;
     unsigned j = 0;
     for (unsigned i = overlay ? 0 : 1; i < (extended ? (withoutMicrogestures ? 3u : 4u) : 1u); i++) strcpy(properties[j++].extensionName, names[i]);
     if (gaze) strcpy(properties[j++].extensionName, "XR_EXT_eye_gaze_interaction");
+    if (dynamicResolution) strcpy(properties[j++].extensionName, "XR_META_recommended_layer_resolution");
+    if (resize) strcpy(properties[j++].extensionName, "XR_EXT_view_configuration_views_change");
   }
   return XR_SUCCESS;
 }
@@ -324,19 +331,141 @@ static void reset(void) {
   lovrHeadsetSetRuntimePaths(NULL, NULL);
   state.config.supersample = 1.f;
   state.config.connect = true;
+  for (unsigned i = 0; i < 2; i++) {
+    viewSizes[i].maxImageRectWidth = viewSizes[i].maxImageRectHeight = 1024;
+    viewSizes[i].recommendedImageRectWidth = viewSizes[i].recommendedImageRectHeight = 512;
+  }
   overlay = extended = failDestroy = failActionDestroy = failSystem = failCreate = failEnumeration = failBlend = false;
   instances = destructions = sessions = suggestions = generation = handBindings = 0;
   withoutMicrogestures = gaze = enabledOverlay = enabledGaze = populatedProperties = false;
+  dynamicResolution = resize = false;
 }
 static bool noOverlay(void) {
   reset();
+  const char* model = "sentinel";
+  uint32_t width = 17, height = 19;
+  CHECK(lovrHeadsetOpenXROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(!model && !width && !height);
+  CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(1.5f));
   CHECK(lovrOpenXRConnect(OPENXR_CONNECT_REQUIRE_OVERLAY) == OPENXR_CONNECT_UNAVAILABLE_CLEANED);
   CHECK(!instances && !sessions && !state.instance && !state.system && !state.cleanupPending);
   CHECK(openxrHeadsetConnect());
   CHECK(instances == 1 && !sessions && !state.extensions.overlay && !enabledOverlay);
+  CHECK(state.width == 768 && state.height == 768);
+  CHECK(openxrDisconnect());
+  CHECK(lovrHeadsetOpenXROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(!model && !width && !height);
+  return true;
+}
+static bool resolutionScaling(void) {
+  reset();
+  viewSizes[0].recommendedImageRectWidth = 800;
+  viewSizes[0].recommendedImageRectHeight = 500;
+  viewSizes[0].maxImageRectWidth = 1600;
+  viewSizes[0].maxImageRectHeight = 1200;
+  viewSizes[1].recommendedImageRectWidth = 600;
+  viewSizes[1].recommendedImageRectHeight = 700;
+  viewSizes[1].maxImageRectWidth = 1300;
+  viewSizes[1].maxImageRectHeight = 1100;
+  CHECK(openxrHeadsetConnect());
+  const char* model = "sentinel";
+  uint32_t width = 0, height = 0;
+  CHECK(lovrHeadsetOpenXROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(!model && width == 800 && height == 700);
+  CHECK(state.width == 800 && state.height == 700);
+  CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(2.f));
+  CHECK(state.width == 1300 && state.height == 1100);
+  CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(.5f));
+  CHECK(state.width == 400 && state.height == 350);
+  CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(1.25f));
+  CHECK(state.width == 1000 && state.height == 875);
+  CHECK(lovrHeadsetOpenXROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(width == 800 && height == 700);
+  CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(FLT_MAX));
+  CHECK(state.width == 1300 && state.height == 1100);
+
+  CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(FLT_MIN));
+  CHECK(state.width == 1 && state.height == 1);
+  const float invalid[] = { 0.f, -1.f, NAN, INFINITY, -INFINITY };
+  for (unsigned i = 0; i < COUNTOF(invalid); i++) {
+    CHECK(!lovrHeadsetOpenXROps.HeadsetSetSupersample(invalid[i]));
+    CHECK(state.config.supersample == FLT_MIN && state.width == 1 && state.height == 1);
+  }
+  state.session = (XrSession) (uintptr_t) 1;
+  CHECK(!lovrHeadsetOpenXROps.HeadsetSetSupersample(2.f));
+  CHECK(state.config.supersample == FLT_MIN && state.width == 1 && state.height == 1);
+  state.session = XR_NULL_HANDLE;
+  state.swapchains[0].handle = (XrSwapchain) (uintptr_t) 1;
+  CHECK(!lovrHeadsetOpenXROps.HeadsetSetSupersample(2.f));
+  CHECK(state.config.supersample == FLT_MIN && state.width == 1 && state.height == 1);
+  CHECK(lovrHeadsetOpenXROps.HeadsetGetResolutionInfo(&model, &width, &height));
+  CHECK(width == 800 && height == 700);
+  state.swapchains[0].handle = XR_NULL_HANDLE;
   CHECK(openxrDisconnect());
   return true;
 }
+
+static bool dynamicResolutionPolicy(void) {
+  for (unsigned i = 0; i < 2; i++) {
+    reset();
+    dynamicResolution = i == 0;
+    resize = i == 1;
+    state.config.dynamicResolution = true;
+    CHECK(openxrHeadsetConnect());
+    CHECK(state.extensions.dynamicResolution == dynamicResolution && state.extensions.resize == resize);
+    CHECK(state.width == 512 && state.height == 512 && !state.resolutionPolicy);
+    const float invalid[] = { .5f, 2.f };
+    for (unsigned j = 0; j < COUNTOF(invalid); j++) {
+      CHECK(!lovrHeadsetOpenXROps.HeadsetSetSupersample(invalid[j]));
+      CHECK(strstr(lovrGetError(), "non-unit supersample policy") && strstr(lovrGetError(), "dynamic resolution or view resize"));
+      CHECK(state.config.supersample == 1.f && !state.resolutionPolicy);
+      CHECK(state.width == 512 && state.height == 512);
+    }
+    CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(1.f));
+    CHECK(state.config.supersample == 1.f && state.resolutionPolicy);
+    CHECK(state.width == 512 && state.height == 512);
+    CHECK(!lovrHeadsetOpenXROps.HeadsetSetSupersample(2.f));
+    CHECK(state.config.supersample == 1.f && state.resolutionPolicy);
+    CHECK(state.width == 512 && state.height == 512);
+    viewSizes[0].recommendedImageRectWidth = 900;
+    CHECK(updateViewSize());
+    CHECK(state.width == 900 && state.height == 512);
+    CHECK(openxrDisconnect());
+  }
+  return true;
+}
+
+static bool deferredResolutionPolicy(void) {
+  for (unsigned i = 0; i < 2; i++) {
+    reset();
+    dynamicResolution = i == 0;
+    resize = i == 1;
+    state.config.dynamicResolution = true;
+    CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(1.5f));
+    CHECK(!openxrHeadsetConnect());
+    CHECK(strstr(lovrGetError(), "non-unit supersample policy") && strstr(lovrGetError(), "dynamic resolution or view resize"));
+    CHECK(instances == 1 && destructions == 1 && !sessions);
+    CHECK(!state.instance && !state.system && !state.cleanupPending && !openxrHeadsetIsConnected());
+    CHECK(state.config.supersample == 1.5f && state.resolutionPolicy);
+    CHECK(lovrHeadsetOpenXROps.HeadsetSetSupersample(1.f));
+    CHECK(openxrHeadsetConnect());
+    CHECK(state.extensions.dynamicResolution == dynamicResolution && state.extensions.resize == resize);
+    CHECK(state.width == 512 && state.height == 512);
+    CHECK(openxrDisconnect());
+    CHECK(instances == destructions);
+
+    reset();
+    dynamicResolution = i == 0;
+    resize = i == 1;
+    state.config.dynamicResolution = true;
+    state.config.supersample = 1.5f;
+    CHECK(openxrHeadsetConnect());
+    CHECK(!state.resolutionPolicy && state.width == 512 && state.height == 512);
+    CHECK(openxrDisconnect());
+  }
+  return true;
+}
+
 static bool probe(void) {
   reset(); overlay = gaze = true;
   state.config.extensions = lovrMalloc(32);
@@ -363,6 +492,9 @@ static bool probe(void) {
   CHECK(!strcmp(state.config.extensions, "XR_EXT_eye_gaze_interaction"));
   lovrFree(state.config.extensions);
   state.config.extensions = NULL;
+  CHECK(resolutionScaling());
+  CHECK(dynamicResolutionPolicy());
+  CHECK(deferredResolutionPolicy());
   return true;
 }
 static bool cleanupRetry(void) {

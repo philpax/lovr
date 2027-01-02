@@ -177,6 +177,24 @@ function lovr.boot()
     end
   end
 
+  local resolvedHeadsetSupersample
+  local headsetSupersampleIsPolicy = lovr.headset and conf.headset and type(conf.headset.supersample) == 'function'
+  local headsetRecoveryPending = false
+  if lovr.headset then
+    local resolved, value = pcall(lovr.headset._resolveSupersample)
+    if resolved then
+      resolvedHeadsetSupersample = value
+    elseif lovr._recoverHeadsetSupersample then
+      lovr._recoverHeadsetSupersample(value, false)
+      local recovered, result = pcall(lovr.headset._recoverSupersample)
+      if not recovered then error(result) end
+      headsetRecoveryPending = true
+      resolvedHeadsetSupersample = result
+    else
+      error(value)
+    end
+  end
+
   if lovr.graphics then
     lovr.graphics.initialize()
   end
@@ -186,7 +204,14 @@ function lovr.boot()
   end
 
   if lovr.headset and (not conf.headset or conf.headset.start) then
-    lovr.headset.start()
+    local started, message = lovr.headset.start()
+    if headsetRecoveryPending and not started then
+      error(message or 'headset start failed during supersample recovery')
+    end
+  end
+
+  if headsetRecoveryPending then
+    lovr._recoverHeadsetSupersample(nil, true)
   end
 
   if not ok and failure then

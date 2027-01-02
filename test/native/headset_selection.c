@@ -1,6 +1,7 @@
 #include "headset/headset_ops.h"
 #include "headset/headset_openxr.h"
 #include "util.h"
+#include <math.h>
 #include <stdlib.h>
 #include "test.h"
 
@@ -29,6 +30,11 @@ static OpenXRConnectResult ordinaryResult;
 static OpenXRConnectResult overlayResult;
 static bool pendingConnected;
 static bool longDiagnostic;
+static bool supersampleFails;
+#ifdef LOVR_ENABLE_OPENVR
+static bool vrSupersampleFails;
+static unsigned vrSupersampleCalls, xrSupersampleCalls;
+#endif
 static char attempts[32];
 static size_t attemptCount;
 static unsigned liveCount;
@@ -111,6 +117,17 @@ static void xrDestroy(void) { destroy(&xr); }
 static bool xrDisconnect(void) { return disconnect(&xr); }
 static bool xrIsConnected(void) { return xr.connected; }
 static bool xrStart(void) { return start(&xr); }
+static bool xrSetSupersample(float value) {
+#ifdef LOVR_ENABLE_OPENVR
+  xrSupersampleCalls++;
+#endif
+  if (supersampleFails) return lovrSetError("fake supersample failure");
+  xr.snapshot.supersample = value;
+  return true;
+}
+static bool xrResolution(const char** model, uint32_t* width, uint32_t* height) {
+  *model = NULL; *width = 1800; *height = 1900; return true;
+}
 static uint32_t xrGeneration(void) { return xr.connected ? 1 : 0; }
 
 OpenXRConnectResult lovrOpenXRConnect(OpenXRConnectMode mode) {
@@ -138,6 +155,8 @@ const HeadsetOps lovrHeadsetOpenXROps = {
   .HeadsetConnect = xrConnect,
   .HeadsetDisconnect = xrDisconnect,
   .HeadsetIsConnected = xrIsConnected,
+  .HeadsetGetResolutionInfo = xrResolution,
+  .HeadsetSetSupersample = xrSetSupersample,
   .HeadsetStart = xrStart,
   .HeadsetGetSessionGeneration = xrGeneration
 };
@@ -148,13 +167,17 @@ static void vrDestroy(void) { destroy(&vr); }
 static bool vrDisconnect(void) { return disconnect(&vr); }
 static bool vrIsConnected(void) { return vr.connected; }
 static bool vrStart(void) { return start(&vr); }
+static bool vrSetSupersample(float value) { vrSupersampleCalls++; if (vrSupersampleFails) return lovrSetError("fake openvr supersample failure"); vr.snapshot.supersample = value; return true; }
+static bool vrResolution(const char** model, uint32_t* width, uint32_t* height) {
+  *model = "fixture"; *width = 2000; *height = 2100; return true;
+}
 static void vrWillExit(void) { vr.exits++; }
 static uint32_t vrGeneration(void) { return vr.connected ? 2 : 0; }
 static bool vrConnect(void) {
   vr.connects++;
   record('V');
   if (vrAvailable) acquire(&vr, true);
-  return vrAvailable;
+  return vrAvailable || lovrSetError("fake openvr connect failure");
 }
 
 const HeadsetOps lovrHeadsetOpenVROps = {
@@ -164,6 +187,8 @@ const HeadsetOps lovrHeadsetOpenVROps = {
   .HeadsetConnect = vrConnect,
   .HeadsetDisconnect = vrDisconnect,
   .HeadsetIsConnected = vrIsConnected,
+  .HeadsetGetResolutionInfo = vrResolution,
+  .HeadsetSetSupersample = vrSetSupersample,
   .HeadsetStart = vrStart,
   .HeadsetGetSessionGeneration = vrGeneration
 };
@@ -174,10 +199,12 @@ static void reset(void) {
 #ifdef LOVR_ENABLE_OPENVR
   memset(&vr, 0, sizeof(vr));
   vrAvailable = false;
+  vrSupersampleFails = false;
+  vrSupersampleCalls = xrSupersampleCalls = 0;
 #endif
   ordinaryResult = OPENXR_CONNECT_UNAVAILABLE_CLEANED;
   overlayResult = OPENXR_CONNECT_UNAVAILABLE_CLEANED;
-  pendingConnected = longDiagnostic = false;
+  pendingConnected = longDiagnostic = supersampleFails = false;
   memset(attempts, 0, sizeof(attempts));
   attemptCount = 0;
   liveCount = 0;
@@ -280,12 +307,26 @@ static bool connectFalse(void) {
 #endif
     HeadsetConfig config = {
       .backend = backend == 0 ? HEADSET_BACKEND_OPENXR : backend == 1 ? HEADSET_BACKEND_OPENVR : HEADSET_BACKEND_AUTO,
-      .connect = false, .connectConfigured = true, .overlay = true
+      .connect = false, .connectConfigured = true, .overlay = true, .supersample = 1.f
     };
     CHECK(lovrHeadsetInit(&config));
     lovrHeadsetConnect();
     CHECK(attemptCount == 0);
     CHECK(!lovrHeadsetIsConnected());
+    HeadsetResolutionInfo info = { .backend = "stale", .model = "stale", .width = 1, .height = 1 };
+    CHECK(lovrHeadsetGetResolutionInfo(&info));
+    CHECK(!info.backend && !info.model && info.width == 0 && info.height == 0);
+    supersampleFails = true;
+    CHECK(!lovrHeadsetSetSupersample(1.5f));
+    CHECK(strstr(lovrGetError(), "fake supersample failure"));
+    CHECK(xr.inits == 1 && xr.snapshot.supersample == 1.f && xr.borrowed->supersample == 1.f);
+    supersampleFails = false;
+    CHECK(lovrHeadsetSetSupersample(1.5f));
+    CHECK(xr.inits == 1 && xr.snapshot.supersample == 1.5f && xr.borrowed->supersample == 1.5f);
+    CHECK(!lovrHeadsetConnect() && attemptCount == 0);
+    CHECK(lovrHeadsetBeforeGraphicsDestroy());
+    CHECK(!lovrHeadsetConnect() && attemptCount == 0);
+    CHECK(xr.snapshot.supersample == 1.5f);
     CHECK(!lovrHeadsetRequiresPhysicalDevice());
     CHECK(lovrHeadsetPrepareGraphics());
     CHECK(attemptCount == 0);
@@ -336,7 +377,18 @@ static bool freeze(void) {
   reset();
   HeadsetConfig desktop = { .backend = HEADSET_BACKEND_AUTO, .connect = true, .overlay = true };
   CHECK(lovrHeadsetInit(&desktop));
+  const float invalidValues[] = { 0.f, -0.f, -1.f, INFINITY, -INFINITY, NAN };
+  for (size_t i = 0; i < COUNTOF(invalidValues); i++) {
+    CHECK(!lovrHeadsetSetSupersample(invalidValues[i]));
+    CHECK(strstr(lovrGetError(), "finite and positive") != NULL);
+    CHECK(xr.snapshot.supersample == desktop.supersample && xr.borrowed->supersample == desktop.supersample);
+  }
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  CHECK(xr.snapshot.supersample == 1.5f && xr.borrowed->supersample == 1.5f);
   CHECK(lovrHeadsetPrepareGraphics());
+  CHECK(!lovrHeadsetSetSupersample(2.f));
+  CHECK(strstr(lovrGetError(), "before graphics") != NULL);
+  CHECK(xr.snapshot.supersample == 1.5f && xr.borrowed->supersample == 1.5f);
   overlayResult = ordinaryResult = OPENXR_CONNECT_SELECTED;
 #ifdef LOVR_ENABLE_OPENVR
   vrAvailable = true;
@@ -539,8 +591,197 @@ static bool failedInitAcquire(void) {
   return true;
 }
 
+static bool resolutionPolicy(void) {
+  reset();
+  CHECK(!lovrHeadsetSetSupersample(1.5f));
+  CHECK(strstr(lovrGetError(), "before graphics"));
+  CHECK(xr.inits == 0 && xr.snapshot.supersample == 0.f);
+  HeadsetConfig config = { .backend = HEADSET_BACKEND_OPENXR, .connect = true, .supersample = 1.f };
+  CHECK(lovrHeadsetInit(&config));
+  HeadsetResolutionInfo info;
+  CHECK(lovrHeadsetGetResolutionInfo(&info));
+  CHECK(!info.backend && !info.model && !info.width && !info.height);
+  ordinaryResult = OPENXR_CONNECT_SELECTED;
+  CHECK(lovrHeadsetConnect());
+  CHECK(lovrHeadsetGetResolutionInfo(&info));
+  CHECK(!strcmp(info.backend, "openxr") && !info.model && info.width == 1800 && info.height == 1900);
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  CHECK(xr.snapshot.supersample == 1.5f && xr.borrowed->supersample == 1.5f);
+  CHECK(!lovrHeadsetSetSupersample(0.f));
+  CHECK(xr.snapshot.supersample == 1.5f);
+  CHECK(lovrHeadsetPrepareGraphics());
+  CHECK(!lovrHeadsetSetSupersample(2.f));
+  CHECK(finish());
+  reset();
+  config.backend = HEADSET_BACKEND_OPENXR;
+  config.supersample = 1.75f;
+  ordinaryResult = OPENXR_CONNECT_SELECTED;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(xr.snapshot.supersample == 1.75f);
+  supersampleFails = true;
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  CHECK(lovrHeadsetConnect());
+  CHECK(xr.snapshot.supersample == 1.75f && xr.borrowed->supersample == 1.75f);
+  CHECK(finish());
+  config.supersample = 1.f;
+#ifdef LOVR_ENABLE_OPENVR
+  reset();
+  config.backend = HEADSET_BACKEND_OPENVR;
+  vrAvailable = true;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(lovrHeadsetGetResolutionInfo(&info));
+  CHECK(!strcmp(info.backend, "openvr") && !strcmp(info.model, "fixture"));
+  CHECK(info.width == 2000 && info.height == 2100);
+  CHECK(lovrHeadsetSetSupersample(1.25f));
+  CHECK(vr.snapshot.supersample == 1.25f && xr.snapshot.supersample == 1.f);
+  CHECK(vr.borrowed->supersample == 1.25f && xr.borrowed->supersample == 1.25f);
+  CHECK(vrSupersampleCalls == 1 && xrSupersampleCalls == 0);
+  supersampleFails = true;
+  vrSupersampleFails = true;
+  CHECK(!lovrHeadsetSetSupersample(2.f));
+  CHECK(strstr(lovrGetError(), "fake openvr supersample failure"));
+  CHECK(vr.snapshot.supersample == 1.25f && xr.snapshot.supersample == 1.f);
+  CHECK(vr.borrowed->supersample == 1.25f && xr.borrowed->supersample == 1.25f);
+  CHECK(vrSupersampleCalls == 2 && xrSupersampleCalls == 0);
+  vrSupersampleFails = false;
+  CHECK(lovrHeadsetSetSupersample(1.f));
+  CHECK(vr.snapshot.supersample == 1.f && xr.snapshot.supersample == 1.f);
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  supersampleFails = true;
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  CHECK(lovrHeadsetConnect());
+  CHECK(vr.snapshot.supersample == 1.5f && xr.snapshot.supersample == 1.f);
+  CHECK(finish());
+  reset();
+  config.backend = HEADSET_BACKEND_OPENVR;
+  vrAvailable = true;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  vrAvailable = false;
+  CHECK(!lovrHeadsetConnect());
+  CHECK(strstr(lovrGetError(), "fake openvr connect failure"));
+  CHECK(xr.snapshot.supersample == 1.5f && xrSupersampleCalls == 1);
+  CHECK(lovrHeadsetPrepareGraphics());
+  CHECK(finish());
+
+  reset();
+  config.backend = HEADSET_BACKEND_OPENVR;
+  vrAvailable = true;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  vrAvailable = false;
+  supersampleFails = true;
+  CHECK(!lovrHeadsetConnect());
+  CHECK(strstr(lovrGetError(), "fake openvr connect failure"));
+  CHECK(strstr(lovrGetError(), "fake supersample failure"));
+  CHECK(xr.snapshot.supersample == 1.f);
+  CHECK(!lovrHeadsetPrepareGraphics());
+  CHECK(!lovrHeadsetSetSupersample(2.f));
+  CHECK(strstr(lovrGetError(), "simulator policy is pending"));
+  CHECK(xr.snapshot.supersample == 1.f && xr.borrowed->supersample == 1.5f);
+  supersampleFails = false;
+  CHECK(!lovrHeadsetConnect());
+  CHECK(strstr(lovrGetError(), "fake openvr connect failure"));
+  CHECK(xr.snapshot.supersample == 1.5f);
+  CHECK(lovrHeadsetPrepareGraphics());
+  CHECK(finish());
+  reset();
+  config.backend = HEADSET_BACKEND_OPENVR;
+  vrAvailable = true;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  vrAvailable = false;
+  vr.disconnectFails = true;
+  CHECK(!lovrHeadsetConnect());
+  CHECK(strstr(lovrGetError(), "fake openvr connect failure"));
+  CHECK(xrSupersampleCalls == 0 && !lovrHeadsetPrepareGraphics());
+  vr.disconnectFails = false;
+  CHECK(!lovrHeadsetConnect());
+  CHECK(strstr(lovrGetError(), "fake openvr connect failure"));
+  CHECK(xr.snapshot.supersample == 1.5f && xrSupersampleCalls == 1);
+  CHECK(lovrHeadsetPrepareGraphics());
+  CHECK(finish());
+  reset();
+  config.backend = HEADSET_BACKEND_AUTO;
+  config.overlay = true;
+  vrAvailable = false;
+  overlayResult = OPENXR_CONNECT_UNAVAILABLE_CLEANED;
+  ordinaryResult = OPENXR_CONNECT_SELECTED;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(vr.inits == 1 && !vr.connected && xr.connected);
+  vrSupersampleFails = true;
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  CHECK(vrSupersampleCalls == 0 && xrSupersampleCalls == 1);
+  CHECK(xr.snapshot.supersample == 1.5f && vr.snapshot.supersample == 1.f);
+  supersampleFails = true;
+  CHECK(!lovrHeadsetSetSupersample(2.f));
+  CHECK(strstr(lovrGetError(), "fake supersample failure"));
+  CHECK(xr.snapshot.supersample == 1.5f && vr.snapshot.supersample == 1.f);
+  CHECK(xr.borrowed->supersample == 1.5f && vr.borrowed->supersample == 1.5f);
+  CHECK(finish());
+
+  reset();
+  config.backend = HEADSET_BACKEND_AUTO;
+  config.overlay = true;
+  config.supersample = 1.75f;
+  vrAvailable = true;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(vr.snapshot.supersample == 1.75f);
+  vrAvailable = false;
+  ordinaryResult = OPENXR_CONNECT_SELECTED;
+  supersampleFails = true;
+  vrSupersampleFails = true;
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  CHECK(lovrHeadsetConnect());
+  CHECK(xr.snapshot.supersample == 1.75f && vr.snapshot.supersample == 1.75f);
+  CHECK(xrSupersampleCalls == 0 && vrSupersampleCalls == 0);
+  CHECK(finish());
+  config.supersample = 1.f;
+
+  reset();
+  config.backend = HEADSET_BACKEND_AUTO;
+  config.overlay = true;
+  vrAvailable = true;
+  CHECK(lovrHeadsetInit(&config));
+  CHECK(lovrHeadsetConnect());
+  CHECK(lovrHeadsetSetSupersample(1.5f));
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  vrAvailable = false;
+  ordinaryResult = OPENXR_CONNECT_SELECTED;
+  CHECK(lovrHeadsetConnect());
+  CHECK(xr.snapshot.supersample == 1.5f && xrSupersampleCalls == 2);
+  CHECK(vr.snapshot.supersample == 1.5f && vrSupersampleCalls == 1);
+  CHECK(lovrHeadsetBeforeGraphicsDestroy());
+  vrAvailable = true;
+  ordinaryResult = OPENXR_CONNECT_UNAVAILABLE_CLEANED;
+  vrSupersampleFails = true;
+  vr.disconnectFails = true;
+  CHECK(!lovrHeadsetConnect());
+  CHECK(strstr(lovrGetError(), "fake openvr supersample failure"));
+  CHECK(vr.connected && !lovrHeadsetPrepareGraphics());
+  CHECK(vr.snapshot.supersample == 1.5f && xr.snapshot.supersample == 1.5f);
+  vr.disconnectFails = false;
+  vrSupersampleFails = false;
+  CHECK(lovrHeadsetConnect());
+  CHECK(vr.connected && vr.snapshot.supersample == 1.5f);
+  CHECK(finish());
+#endif
+  return true;
+}
+
 int main(int argc, char** argv) {
   const NativeTest tests[] = {
+    { "selection.resolution-policy", resolutionPolicy },
     { "selection.matrix", matrix },
     { "selection.connect-false", connectFalse },
     { "selection.legacy-connect-default", legacyConnectDefault },

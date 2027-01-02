@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <threads.h>
@@ -17,6 +18,8 @@ static bool xrInitialized;
 static bool vrInitialized;
 static bool frozen;
 static bool pending;
+static bool supersampleResolved;
+static bool simulatorPolicyPending;
 static uint32_t sessionGeneration;
 
 uint32_t lovrHeadsetNextSessionGeneration(void) {
@@ -45,7 +48,7 @@ static bool cleanup(void) {
   lovrFree(config.extensions);
   memset(&config, 0, sizeof(config));
   memset(&overlayConfig, 0, sizeof(overlayConfig));
-  initialized = xrInitialized = vrInitialized = pending = false;
+  initialized = xrInitialized = vrInitialized = pending = supersampleResolved = simulatorPolicyPending = false;
   ops = &lovrHeadsetOpenXROps;
   lifecycle = HEADSET_EMPTY;
   return true;
@@ -110,6 +113,12 @@ static void appendDiagnostic(char* errors, size_t size, const char* backend, con
 
 static bool tryXR(OpenXRConnectMode mode, char* errors, size_t size) {
   ops = &lovrHeadsetOpenXROps;
+  if (supersampleResolved && (!ops->HeadsetSetSupersample || !ops->HeadsetSetSupersample(config.supersample))) {
+    if (!ops->HeadsetSetSupersample) lovrSetError("OpenXR backend does not support startup supersampling");
+    appendDiagnostic(errors, size, mode == OPENXR_CONNECT_REQUIRE_OVERLAY ? "openxr overlay" : "openxr ordinary", lovrGetError());
+    return false;
+  }
+  if (supersampleResolved) simulatorPolicyPending = false;
   OpenXRConnectResult result = lovrOpenXRConnect(mode);
   if (result == OPENXR_CONNECT_SELECTED) return true;
   pending = result == OPENXR_CONNECT_CLEANUP_PENDING;
@@ -124,7 +133,14 @@ static bool tryVR(char* errors, size_t size) {
     vrInitialized = true;
     if (!ops->HeadsetInit(&overlayConfig)) goto fail;
   }
-  if (ops->HeadsetConnect()) return true;
+  if (ops->HeadsetConnect()) {
+    if (!supersampleResolved) return true;
+    if (!ops->HeadsetSetSupersample) {
+      lovrSetError("OpenVR backend does not support startup supersampling");
+    } else if (ops->HeadsetSetSupersample(overlayConfig.supersample)) {
+      return true;
+    }
+  }
 fail:
   appendDiagnostic(errors, size, "openvr", lovrGetError());
   pending = !ops->HeadsetDisconnect();
@@ -152,7 +168,16 @@ bool lovrHeadsetConnect(void) {
   } else {
     if (tryXR(OPENXR_CONNECT_ORDINARY, errors, sizeof(errors))) return true;
   }
-  if (!pending) ops = &lovrHeadsetOpenXROps;
+  if (!pending) {
+    ops = &lovrHeadsetOpenXROps;
+    if (simulatorPolicyPending &&
+        (!ops->HeadsetSetSupersample || !ops->HeadsetSetSupersample(config.supersample))) {
+      if (!ops->HeadsetSetSupersample) lovrSetError("OpenXR backend does not support startup supersampling");
+      appendDiagnostic(errors, sizeof(errors), "openxr simulator", lovrGetError());
+    } else {
+      simulatorPolicyPending = false;
+    }
+  }
   lovrSetError("Headset selection: %s", errors);
   lovrLog(LOG_WARN, "XR", "%s", lovrGetError());
   return false;
@@ -160,6 +185,8 @@ bool lovrHeadsetConnect(void) {
 
 bool lovrHeadsetPrepareGraphics(void) {
   lovrAssert(!pending, "Headset cleanup is pending; graphics initialization is blocked");
+  lovrAssert(ops != &lovrHeadsetOpenXROps || !simulatorPolicyPending,
+    "Headset simulator policy is pending; graphics initialization is blocked");
   frozen = true;
   return true;
 }
@@ -188,6 +215,38 @@ bool lovrHeadsetBeforeGraphicsDestroy(void) {
 
 bool lovrHeadsetIsConnected(void) {
   return ops->HeadsetIsConnected();
+}
+
+bool lovrHeadsetGetResolutionInfo(HeadsetResolutionInfo* info) {
+  lovrAssert(info, "Headset resolution info is null");
+  memset(info, 0, sizeof(*info));
+  if (lifecycle != HEADSET_LIVE || pending || !ops->HeadsetIsConnected()) return true;
+#ifdef LOVR_ENABLE_OPENVR
+  info->backend = ops == &lovrHeadsetOpenVROps ? "openvr" : "openxr";
+#else
+  info->backend = "openxr";
+#endif
+  if (ops->HeadsetGetResolutionInfo && !ops->HeadsetGetResolutionInfo(&info->model, &info->width, &info->height)) return false;
+  if (!info->width || !info->height) info->width = info->height = 0;
+  return true;
+}
+
+bool lovrHeadsetSetSupersample(float value) {
+  lovrAssert(lifecycle == HEADSET_LIVE && !pending && !frozen, "Headset supersample must be resolved before graphics");
+  lovrAssert(ops != &lovrHeadsetOpenXROps || !simulatorPolicyPending,
+    "Headset simulator policy is pending");
+  lovrAssert(isfinite(value) && value > 0.f, "Headset supersample must be finite and positive");
+  // Only the selected backend is mutated; another backend receives the committed value when selected.
+  lovrAssert(ops->HeadsetSetSupersample, "Headset backend does not support startup supersampling");
+  if (!ops->HeadsetSetSupersample(value)) return false;
+  config.supersample = overlayConfig.supersample = value;
+  supersampleResolved = true;
+#ifdef LOVR_ENABLE_OPENVR
+  simulatorPolicyPending = ops != &lovrHeadsetOpenXROps;
+#else
+  simulatorPolicyPending = false;
+#endif
+  return true;
 }
 
 const char* lovrHeadsetGetName(void) {

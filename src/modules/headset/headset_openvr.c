@@ -59,6 +59,7 @@ struct Layer {
 static struct {
   HeadsetConfig config;
   OpenVRRuntime runtime;
+  char* model;
   OpenVRFrame frame;
   OpenVRInput input;
   OpenVREvents events;
@@ -367,6 +368,8 @@ static bool disconnect(void) {
   lovrOpenVRInputReset(&state.input);
   state.inputReady = false;
   lovrOpenVRDisconnect(&state.runtime);
+  free(state.model);
+  state.model = NULL;
   return true;
 }
 
@@ -395,6 +398,8 @@ static void destroy(void) {
 static bool connect(void) {
   lovrAssert(state.initialized && state.config.overlay, "openvr: only overlay applications are supported");
   if (state.runtime.initialized && state.inputReady) return true;
+  free(state.model);
+  state.model = NULL;
   bool shared = false;
 #ifdef LOVR_OPENVR_SHARED
   shared = LOVR_OPENVR_SHARED;
@@ -431,6 +436,70 @@ static bool connect(void) {
 }
 
 static bool connected(void) { return state.runtime.initialized; }
+
+static bool resolutionInfo(const char** model, uint32_t* width, uint32_t* height) {
+  if (model) *model = NULL;
+  if (width) *width = 0;
+  if (height) *height = 0;
+  if (!model || !width || !height || !connected()) return false;
+
+  struct VR_IVRSystem_FnTable* system = state.runtime.system;
+  if (!system) return true;
+  if (!state.model && system->GetStringTrackedDeviceProperty) {
+    ETrackedPropertyError error = ETrackedPropertyError_TrackedProp_Success;
+    uint32_t size = system->GetStringTrackedDeviceProperty(k_unTrackedDeviceIndex_Hmd,
+      ETrackedDeviceProperty_Prop_ModelNumber_String, NULL, 0, &error);
+    if (size > 1 && size <= k_unMaxPropertyStringSize &&
+        (error == ETrackedPropertyError_TrackedProp_Success || error == ETrackedPropertyError_TrackedProp_BufferTooSmall)) {
+      char* value = malloc(size);
+      if (value) {
+        memset(value, 0, size);
+        error = ETrackedPropertyError_TrackedProp_Success;
+        uint32_t written = system->GetStringTrackedDeviceProperty(k_unTrackedDeviceIndex_Hmd,
+          ETrackedDeviceProperty_Prop_ModelNumber_String, value, size, &error);
+        if (error == ETrackedPropertyError_TrackedProp_Success && written > 1 && written <= size &&
+            value[0] && value[written - 1] == '\0') {
+          state.model = value;
+        } else {
+          free(value);
+        }
+      }
+    }
+  }
+  *model = state.model;
+  if (system->GetRecommendedRenderTargetSize) {
+    system->GetRecommendedRenderTargetSize(width, height);
+    if (!*width || !*height) *width = *height = 0;
+  }
+  return true;
+}
+
+static bool scaleDimensions(uint32_t sourceWidth, uint32_t sourceHeight, float scale, uint32_t* width, uint32_t* height) {
+  double w = (double) sourceWidth * scale;
+  double h = (double) sourceHeight * scale;
+  *width = *height = 0;
+  lovrAssert(isfinite(w) && isfinite(h) && w >= 1. && h >= 1. && w <= UINT32_MAX && h <= UINT32_MAX,
+    "openvr: scaled scene dimensions are invalid or overflow");
+  *width = (uint32_t) w;
+  *height = (uint32_t) h;
+  return true;
+}
+
+static bool setSupersample(float value) {
+  if (!isfinite(value) || value <= 0.f) return lovrSetError("openvr: supersample must be finite and positive");
+  if (!state.initialized) return lovrSetError("openvr: supersample requires an initialized backend");
+  if (state.stopping || state.scene.captured || state.scene.texture || hasSceneOutputs()) {
+    return lovrSetError("openvr: supersample must be resolved before scene allocation");
+  }
+  if (connected() && state.runtime.system && state.runtime.system->GetRecommendedRenderTargetSize) {
+    uint32_t width = 0, height = 0;
+    state.runtime.system->GetRecommendedRenderTargetSize(&width, &height);
+    if (width && height && !scaleDimensions(width, height, value, &width, &height)) return false;
+  }
+  state.config.supersample = value;
+  return true;
+}
+
 static bool active(void) { return state.generation != 0 && !state.stopping; }
 static uint32_t generation(void) { return state.generation; }
 static const char* name(void) { return NULL; }
@@ -862,14 +931,7 @@ static bool update(void) {
   return projectionResult(hidden);
 }
 static bool scaledDimensions(uint32_t sourceWidth, uint32_t sourceHeight, uint32_t* width, uint32_t* height) {
-  double w = (double) sourceWidth * state.config.supersample;
-  double h = (double) sourceHeight * state.config.supersample;
-  *width = *height = 0;
-  lovrAssert(isfinite(w) && isfinite(h) && w >= 1. && h >= 1. && w <= UINT32_MAX && h <= UINT32_MAX,
-    "openvr: scaled scene dimensions are invalid or overflow");
-  *width = (uint32_t) w;
-  *height = (uint32_t) h;
-  return true;
+  return scaleDimensions(sourceWidth, sourceHeight, state.config.supersample, width, height);
 }
 static void dimensions(uint32_t* width, uint32_t* height) {
   *width = *height = 0;
@@ -1374,6 +1436,8 @@ const HeadsetOps lovrHeadsetOpenVROps = {
   .HeadsetConnect = connect,
   .HeadsetDisconnect = disconnect,
   .HeadsetIsConnected = connected,
+  .HeadsetGetResolutionInfo = resolutionInfo,
+  .HeadsetSetSupersample = setSupersample,
   .HeadsetGetName = name,
   .HeadsetGetDriver = driver,
   .HeadsetGetFeatures = features,

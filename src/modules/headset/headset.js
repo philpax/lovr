@@ -62,6 +62,18 @@ var headset = {
     return false;
   },
 
+  lovrHeadsetGetResolutionInfo(info) {
+    HEAPU32[info >> 2] = 0;
+    HEAPU32[(info + 4) >> 2] = 0;
+    HEAPU32[(info + 8) >> 2] = 0;
+    HEAPU32[(info + 12) >> 2] = 0;
+    return true;
+  },
+
+  lovrHeadsetSetSupersample(value) {
+    return value === 1;
+  },
+
   lovrHeadsetGetName(name, length) {
     return false;
   },

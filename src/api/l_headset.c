@@ -8,9 +8,14 @@
 #include "util.h"
 #include <stdlib.h>
 #include <stddef.h>
+#include <math.h>
+#include <float.h>
 
 #ifdef __EMSCRIPTEN__
 // headset.js fills these structs by hand.
+_Static_assert(offsetof(HeadsetResolutionInfo, backend) == 0 && offsetof(HeadsetResolutionInfo, model) == 4 &&
+  offsetof(HeadsetResolutionInfo, width) == 8 && offsetof(HeadsetResolutionInfo, height) == 12 &&
+  sizeof(HeadsetResolutionInfo) == 16, "headset.js writes HeadsetResolutionInfo");
 _Static_assert(offsetof(HeadsetConfig, stencil) == 7, "headset.js reads HeadsetConfig.stencil");
 _Static_assert(offsetof(TextureInfo, usage) == 28 && offsetof(TextureInfo, handle) == 48 &&
   offsetof(TextureInfo, foreign) == 52 && sizeof(TextureInfo) == 56, "headset.js writes TextureInfo");
@@ -141,6 +146,81 @@ static Device luax_optdevice(lua_State* L, int index) {
 
 static int l_lovrHeadsetConnect(lua_State* L) {
   return luax_pushsuccess(L, lovrHeadsetConnect());
+}
+
+static int l_lovrHeadsetResolveSupersampleImpl(lua_State* L) {
+  lua_getfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetConfiguredSupersample");
+  lua_Number number = lua_tonumber(L, -1);
+  lua_pop(L, 1);
+
+  luax_pushconf(L);
+  if (!lua_istable(L, -1)) goto complete;
+  lua_getfield(L, -1, "headset");
+  if (!lua_istable(L, -1)) goto complete;
+  lua_getfield(L, -1, "supersample");
+  if (!lua_isfunction(L, -1)) goto complete;
+
+  HeadsetResolutionInfo info = { 0 };
+  luax_assert(L, lovrHeadsetGetResolutionInfo(&info));
+  lua_newtable(L);
+  if (info.backend) { lua_pushstring(L, info.backend); lua_setfield(L, -2, "backend"); }
+  if (info.model) { lua_pushstring(L, info.model); lua_setfield(L, -2, "model"); }
+  if (info.width) { lua_pushnumber(L, info.width); lua_setfield(L, -2, "recommendedWidth"); }
+  if (info.height) { lua_pushnumber(L, info.height); lua_setfield(L, -2, "recommendedHeight"); }
+  lua_call(L, 1, 1);
+
+  number = 1.;
+  if (!lua_isnil(L, -1)) {
+    if (lua_type(L, -1) != LUA_TNUMBER) return luaL_error(L, "headset supersample callback must return a number or nil");
+    number = lua_tonumber(L, -1);
+  }
+  if (!isfinite(number) || number <= 0. || number > FLT_MAX || (float) number <= 0.f) {
+    return luaL_error(L, "headset supersample callback must return a finite positive number representable as a float");
+  }
+#if defined(__EMSCRIPTEN__) || defined(LOVR_TEST_WEB_SUPERSAMPLE)
+  if ((float) number != 1.f) return luaL_error(L, "headset supersample policy: non-unit scale is not supported on web");
+#endif
+  luax_assert(L, lovrHeadsetSetSupersample((float) number));
+  number = (float) number;
+complete:
+  lua_pushnumber(L, number);
+  return 1;
+}
+
+static int l_lovrHeadsetResolveSupersample(lua_State* L) {
+  lua_getfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetSupersampleResolution");
+  int state = (int) lua_tointeger(L, -1);
+  lua_pop(L, 1);
+  if (state == 2) {
+    lua_getfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetResolvedSupersample");
+    return 1;
+  }
+  if (state == 1) return luaL_error(L, "headset supersample resolution is in progress");
+  lua_pushinteger(L, 1);
+  lua_setfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetSupersampleResolution");
+
+  lua_pushcfunction(L, l_lovrHeadsetResolveSupersampleImpl);
+  int status = lua_pcall(L, 0, 1, 0);
+  lua_pushinteger(L, status == 0 ? 2 : 3);
+  lua_setfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetSupersampleResolution");
+  if (status != 0) return lua_error(L);
+  lua_pushvalue(L, -1);
+  lua_setfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetResolvedSupersample");
+  return 1;
+}
+
+static int l_lovrHeadsetRecoverSupersample(lua_State* L) {
+  lua_getfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetSupersampleResolution");
+  int state = (int) lua_tointeger(L, -1);
+  lua_pop(L, 1);
+  if (state != 3) return luaL_error(L, "headset supersample recovery requires a failed resolution");
+  luax_assert(L, lovrHeadsetSetSupersample(1.f));
+  lua_pushnumber(L, 1.);
+  lua_setfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetResolvedSupersample");
+  lua_pushinteger(L, 2);
+  lua_setfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetSupersampleResolution");
+  lua_pushnumber(L, 1.);
+  return 1;
 }
 
 static int l_lovrHeadsetGetName(lua_State* L) {
@@ -1199,6 +1279,8 @@ static int l_lovrHeadsetGetTime(lua_State* L) {
 
 static const luaL_Reg lovrHeadset[] = {
   { "connect", l_lovrHeadsetConnect },
+  { "_resolveSupersample", l_lovrHeadsetResolveSupersample },
+  { "_recoverSupersample", l_lovrHeadsetRecoverSupersample },
   { "getName", l_lovrHeadsetGetName },
   { "getDriver", l_lovrHeadsetGetDriver },
   { "getFeatures", l_lovrHeadsetGetFeatures },
@@ -1339,7 +1421,7 @@ int luaopen_lovr_headset(lua_State* L) {
       lua_getfield(L, -1, "supersample");
       if (lua_type(L, -1) == LUA_TBOOLEAN) {
         config.supersample = lua_toboolean(L, -1) ? 2.f : 1.f;
-      } else {
+      } else if (!lua_isfunction(L, -1)) {
         config.supersample = luax_optfloat(L, -1, 1.f);
       }
       lua_pop(L, 1);
@@ -1398,6 +1480,8 @@ int luaopen_lovr_headset(lua_State* L) {
   lua_pop(L, 1);
 
   luax_assert(L, lovrHeadsetInit(&config));
+  lua_pushnumber(L, config.supersample);
+  lua_setfield(L, LUA_REGISTRYINDEX, "_lovrHeadsetConfiguredSupersample");
   luax_atexit(L, lovrHeadsetDestroy);
   return 1;
 }

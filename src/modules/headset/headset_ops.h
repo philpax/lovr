@@ -9,6 +9,8 @@ typedef struct HeadsetOps {
   bool (*HeadsetConnect)(void);
   bool (*HeadsetDisconnect)(void);
   bool (*HeadsetIsConnected)(void);
+  bool (*HeadsetGetResolutionInfo)(const char** model, uint32_t* width, uint32_t* height);
+  bool (*HeadsetSetSupersample)(float value);
   const char* (*HeadsetGetName)(void);
   const char* (*HeadsetGetDriver)(void);
   void (*HeadsetGetFeatures)(HeadsetFeatures* features);

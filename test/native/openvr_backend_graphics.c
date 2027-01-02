@@ -599,7 +599,7 @@ static bool sceneCanvas(void) {
   state.features.sampleCounts = 1 | 4;
   state.features.formats[FORMAT_RGBA8][1] = GPU_FEATURE_SAMPLE | GPU_FEATURE_RENDER;
   state.features.formats[FORMAT_D24S8][0] = GPU_FEATURE_RENDER;
-  vrState.config.supersample = sceneScale;
+  CHECK(lovrHeadsetOpenVROps.HeadsetSetSupersample && lovrHeadsetOpenVROps.HeadsetSetSupersample(sceneScale));
   lovrOpenVRFrameInit(&vrState.frame, &runtimeSystem, &runtimeAPI);
   frameWaits = 0; frameNow = 1.;
   unsigned actionsBefore = actionUpdates;
@@ -648,12 +648,17 @@ static bool sceneCanvas(void) {
   OpenVRFrameSnapshot captured = *frame;
   Pass* pass;
   CHECK(scenePass(&pass) && pass && pass->views == 2 && pass->canvas.samples == sceneSamples);
+  CHECK(!lovrHeadsetOpenVROps.HeadsetSetSupersample(sceneScale * 2.f));
+  CHECK(vrState.config.supersample == sceneScale);
   CHECK(pass->pipeline->info.viewCount == 2 && !pass->canvas.stereo);
   CHECK(pass->tempDepth && pass->tempColor[0] == (sceneSamples > 1) && pass->canvas.depthFormat == FORMAT_D24S8);
   Texture** outputs = vrState.scene.output[vrState.scene.outputSlot];
   Texture* root;
   CHECK(sceneTexture(&root) && root && root->info.type == TEXTURE_ARRAY && root->info.layers == 2);
   CHECK(root == vrState.scene.texture && root->info.samples == 1 && root->ref == 2);
+  CHECK(root->info.width == sceneWidth && root->info.height == sceneHeight);
+  CHECK(temporaryDepthInfo.size[0] == sceneWidth && temporaryDepthInfo.size[1] == sceneHeight);
+  if (sceneSamples > 1) CHECK(temporaryColorInfo.size[0] == sceneWidth && temporaryColorInfo.size[1] == sceneHeight);
   CHECK(temporaryDepthInfo.type == GPU_TEXTURE_ARRAY && temporaryDepthInfo.size[2] == 2 && temporaryDepthInfo.samples == sceneSamples);
   if (sceneSamples > 1) CHECK(temporaryColorInfo.type == GPU_TEXTURE_ARRAY && temporaryColorInfo.size[2] == 2 && temporaryColorInfo.samples == sceneSamples);
   CHECK(pass->canvas.color[0].texture == root && !pass->canvas.stereo);
@@ -664,6 +669,7 @@ static bool sceneCanvas(void) {
     for (unsigned slot = 0; slot < SCENE_OUTPUTS; slot++) {
       Texture* output = vrState.scene.output[slot][eye];
       CHECK(output->root == output && output->info.type == TEXTURE_2D && output->info.layers == 1);
+      CHECK(output->info.width == sceneWidth && output->info.height == sceneHeight);
     }
     float expected[16], observed[16];
     mat4_init(expected, frame->eyes[eye].pose.matrix); mat4_invert(expected);
