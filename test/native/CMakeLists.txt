@@ -102,9 +102,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_compile_definitions(${target} PRIVATE LOVR_USE_LUAU)
     endif()
     configure_native_test(${target})
+    # The included API translation unit has Luau codegen settings unused by this harness.
     target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections
       -Wno-unused-function -Wno-unused-parameter -Wno-unused-const-variable -Wno-unused-value
-      -Wno-unused-but-set-variable -Wno-sign-compare)
+      -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare)
     if(LOVR_SANITIZE AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
       target_compile_options(${target} PRIVATE --param=asan-globals=0)
     elseif(LOVR_SANITIZE AND CMAKE_C_COMPILER_ID MATCHES "Clang")

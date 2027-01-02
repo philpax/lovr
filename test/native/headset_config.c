@@ -390,6 +390,63 @@ static bool bootSequence(void) {
   return true;
 }
 
+static bool bootModuleLoadFailure(void) {
+  const char* setup =
+    "arg = { 'project' }; local lovr = {}; package.loaded.lovr = lovr; lovr._setConf = setConf "
+    "package.loaded['lovr.filesystem'] = { getBundlePath = function() end, "
+    "mount = function() return true end, setSource = function() end, "
+    "isFile = function(p) return p == 'conf.lua' or p == 'main.lua' end, "
+    "getRealDirectory = function() return 'project' end, setIdentity = function() end } "
+    "package.preload.conf = function() lovr.conf = function(c) "
+    "for k in pairs(c.modules) do c.modules[k] = false end; c.modules.audio = true end end "
+    "package.preload.main = function() mainLoaded = true end ";
+  const char* checks[] = {
+    "failure = setmetatable({}, { __tostring = function() return 'object failure' end }); expected = 'object failure'",
+    "failure = 'string failure'; expected = 'string failure'",
+    "failure = false; expected = 'false'",
+    "failure = nil; expected = 'nil'"
+  };
+  const char* run =
+    "lovr.log = function(message, level) logMessage = message; logLevel = level end; "
+    "package.preload['lovr.audio'] = function() error(failure, 0) end; lovr.boot(); "
+    "assert(logMessage == 'Could not load module \"audio\": ' .. expected and logLevel == 'warn'); "
+    "assert(mainLoaded and lovr.audio == nil)";
+  for (size_t i = 0; i < COUNTOF(checks); i++) {
+    lua_State* L = luaL_newstate();
+    CHECK(L);
+    luaL_openlibs(L);
+    lua_pushcfunction(L, luax_setconf);
+    lua_setglobal(L, "setConf");
+    CHECK(luax_loadbufferx(L, setup, strlen(setup), "boot setup", "t") == 0 && lua_pcall(L, 0, 0, 0) == 0);
+    CHECK(loadBoot(L) && lua_pcall(L, 0, 1, 0) == 0);
+    lua_pop(L, 1);
+    CHECK(luax_loadbufferx(L, checks[i], strlen(checks[i]), "failure setup", "t") == 0 && lua_pcall(L, 0, 0, 0) == 0);
+    CHECK(luax_loadbufferx(L, run, strlen(run), "module failure", "t") == 0);
+    int status = lua_pcall(L, 0, 0, 0);
+    if (status) fprintf(stderr, "boot module failure %zu: %s\n", i, lua_tostring(L, -1));
+    luax_close(L);
+    CHECK(status == 0);
+  }
+  lua_State* L = luaL_newstate();
+  CHECK(L);
+  luaL_openlibs(L);
+  lua_pushcfunction(L, luax_setconf);
+  lua_setglobal(L, "setConf");
+  CHECK(luax_loadbufferx(L, setup, strlen(setup), "boot setup", "t") == 0 && lua_pcall(L, 0, 0, 0) == 0);
+  CHECK(loadBoot(L) && lua_pcall(L, 0, 1, 0) == 0);
+  lua_pop(L, 1);
+  const char* badString =
+    "failure = setmetatable({}, { __tostring = function() error('conversion failed') end }); "
+    "package.preload['lovr.audio'] = function() error(failure, 0) end; "
+    "local ok, err = pcall(lovr.boot); assert(not ok and string.find(err, 'conversion failed')); assert(not mainLoaded)";
+  CHECK(luax_loadbufferx(L, badString, strlen(badString), "bad tostring", "t") == 0);
+  int status = lua_pcall(L, 0, 0, 0);
+  if (status) fprintf(stderr, "boot module failure conversion: %s\n", lua_tostring(L, -1));
+  luax_close(L);
+  CHECK(status == 0);
+  return true;
+}
+
 static bool recenterBindings(void) {
   lua_State* L = luaL_newstate();
   CHECK(L);
@@ -429,6 +486,7 @@ int main(int argc, char** argv) {
     { "headset.config.extensions", extensions },
     { "headset.config.supersample-policy", supersamplePolicy },
     { "headset.config.boot-sequence", bootSequence },
+    { "headset.config.boot-module-load-failure", bootModuleLoadFailure },
     { "headset.recenter.bindings", recenterBindings }
 #endif
   };
